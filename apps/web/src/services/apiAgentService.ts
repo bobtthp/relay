@@ -1,6 +1,6 @@
 import type { AgentName, AgentService, Task } from './agentService'
 export type { AgentName }
-import type { PendingApproval } from '../../../../packages/protocol/src/types.js'
+import type { PendingApproval, ProjectInstructionStatus } from '../../../../packages/protocol/src/types.js'
 import { isFinalAssistantMessage, isStreamingDelta } from './chatTranscript.js'
 import { authenticatedFetch } from './auth'
 
@@ -226,6 +226,13 @@ export async function listTaskHistory(taskId: string, before?: string) {
   if (!response.ok) throw new Error('Unable to load Codex session history')
   const body = await response.json() as { items: Array<{ role: 'user' | 'assistant'; text: string }>; nextCursor?: string | null }
   return { items: Array.isArray(body.items) ? body.items : [], nextCursor: typeof body.nextCursor === 'string' ? body.nextCursor : null }
+}
+
+export async function getTaskProjectInstructions(taskId: string): Promise<ProjectInstructionStatus | null> {
+  const response = await authenticatedFetch(`/api/tasks/${encodeURIComponent(taskId)}/project-instructions`)
+  if (!response.ok) return null
+  const status = await response.json() as ProjectInstructionStatus
+  return Array.isArray(status?.current) ? status : null
 }
 
 export async function getTaskTokenUsage(taskId: string) {

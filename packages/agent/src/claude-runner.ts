@@ -117,6 +117,7 @@ export type ClaudeTurnCallbacks = {
   onBusy?: () => void
   /** Claude summarized the conversation, after /compact or on its own. */
   onCompacted?: (preTokens: number, postTokens?: number) => void
+  onInstructionsLoaded?: (sessionId: string, filePath: string) => void
   requestPermission: (request: ClaudeToolRequest) => Promise<PermissionResult>
 }
 
@@ -327,6 +328,12 @@ export class ClaudeRunner {
           ...(options.writableDirectories?.length ? { permissions: { allow: options.writableDirectories.map(directory => `Edit(/${directory}/**)`) } } : {}),
         } } : {}),
         canUseTool: (toolName, input, context) => run.callbacks.requestPermission({ toolName, input, toolUseId: context.toolUseID, blockedPath: context.blockedPath, signal: context.signal }),
+        hooks: { InstructionsLoaded: [{ hooks: [async input => {
+          if (input.hook_event_name === 'InstructionsLoaded' && (input.memory_type === 'Project' || input.memory_type === 'Local')) {
+            run.callbacks.onInstructionsLoaded?.(input.session_id, input.file_path)
+          }
+          return {}
+        }] }] },
       },
     })
     const run: ActiveRun = { query: claudeQuery, prompts, callbacks, key, sessionId: options.resume, busy: false, interrupted: false, turnEnded: Promise.resolve(), endTurnSignal: () => {} }

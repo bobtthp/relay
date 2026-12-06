@@ -9,11 +9,11 @@ import {
 import { MemoryPanel } from './MemoryPanel'
 import { ProjectImagesPanel } from './ProjectImagesPanel'
 import { AgentSettingsPage } from './AgentSettingsPage'
-import { AgentRequestError, apiAgentService, getTaskTokenUsage, listAgentAccounts, listClaudeModels, listCodexModels, listSkills, listTaskEvents, listTaskHistory, type AgentAccount, type CodexModel, type Skill } from './services/apiAgentService'
+import { AgentRequestError, apiAgentService, getTaskProjectInstructions, getTaskTokenUsage, listAgentAccounts, listClaudeModels, listCodexModels, listTaskEvents, listTaskHistory, type AgentAccount, type CodexModel } from './services/apiAgentService'
 import { isExecutionLog, isFinalAssistantMessage, isStreamingDelta, mergeEventSnapshots, mergeSessionTimeline, type TranscriptMessage } from './services/chatTranscript'
 import { type AgentName, type Task } from './services/agentService'
 import { authenticatedFetch, getRelayAccessToken } from './services/auth'
-import type { PendingApproval } from '../../../packages/protocol/src/types.js'
+import type { PendingApproval, ProjectInstructionStatus } from '../../../packages/protocol/src/types.js'
 
 const copy = {
   en: { workspace: 'WORKSPACE', connected: 'Connected', overview: 'Overview', projects: 'Projects', activity: 'Activity', workspaces: 'WORKSPACES', recentTasks: 'Recent tasks', projectActivity: 'PROJECT ACTIVITY', newTask: 'New task', searchTasks: 'Search tasks', running: 'Running', completed: 'Completed', readingSize: 'READING SIZE', language: 'LANGUAGE', completionSound: 'COMPLETION SOUND', autoApproval: 'Auto-approve eligible requests', autoApprovalHelp: 'Allows commands, reviewed file changes, and current-turn permissions.', autoAcceptDefaultForms: 'Auto-accept forms with defaults', autoAcceptDefaultFormsHelp: 'Submits an MCP form only when every required field has a valid default. Links and Codex questions still need you.', soundEnabled: 'Play when a task finishes', quotaResetSoundEnabled: 'Play when quota resets', soundStyle: 'Sound', chimeSound: 'Chime', bellSound: 'Bell', digitalSound: 'Digital', volume: 'Volume', previewSound: 'Preview sound', task: 'Task', agent: 'Agent', startTask: 'Start task', cancel: 'Cancel', ask: 'Ask', sendHint: 'Enter for new line · Shift + Enter to send', liveOutput: 'LIVE OUTPUT', selectedTask: 'SELECTED TASK' },
@@ -169,6 +169,32 @@ const ChatTranscript = memo(function ChatTranscript({ messages, agent, language,
   }}>{loadingOlder && <div className="history-loading-indicator">{language === 'zh' ? '正在加载更早的消息…' : 'Loading earlier messages…'}</div>}{chatMessages.map((message, index) => <ChatMessage key={message.id ?? `${message.role}-${index}`} message={message} agent={agent} language={language} />)}</div>
 })
 
+function ProjectInstructions({ status, language }: { status: ProjectInstructionStatus; language: 'en' | 'zh' }) {
+  const zh = language === 'zh'
+  const summaries = {
+    unchanged: zh ? '与会话开始时一致' : 'Unchanged since session start',
+    changed: zh ? '会话开始后规则有变化' : 'Changed since session start',
+    unrecorded: zh ? '会话开始时未记录版本' : 'Session start version unavailable',
+    unavailable: zh ? '部分规则文件无法读取' : 'Some rules could not be read',
+  }
+  const list = (files: ProjectInstructionStatus['current']) => files.length
+    ? files.map(file => <code key={file.path} title={file.version}>{file.path} · {file.version.slice(0, 8)}</code>)
+    : <span>{zh ? '未发现规则文件' : 'No instruction files found'}</span>
+  return <details className={`project-instructions ${status.comparison}`}>
+    <summary>{zh ? '项目规则' : 'Project instructions'} · {status.loaded
+      ? (zh ? `已确认加载 ${status.loaded.files.length} 项` : `${status.loaded.files.length} confirmed loaded`)
+      : (zh ? '尚无加载证据' : 'No load evidence yet')} · {summaries[status.comparison]}</summary>
+    {status.loaded && <div>
+      <span>{status.loaded.source === 'codex-transcript'
+        ? (zh ? 'Codex 会话启动记录' : 'Codex session startup record')
+        : (zh ? 'Claude 文件加载事件' : 'Claude instruction load events')}</span>
+      {status.loaded.files.map(file => <code key={file.path} title={file.version}>{file.path}{file.version && ` · ${file.version.slice(0, 8)}`}</code>)}
+    </div>}
+    <div><span>{zh ? '仓库根目录当前版本' : 'Current repository versions'}</span>{list(status.current)}</div>
+    {status.comparison === 'changed' && status.sessionStart && <div><span>{zh ? '会话开始时' : 'At session start'}</span>{list(status.sessionStart)}</div>}
+  </details>
+}
+
 const RateLimitStatus = memo(function RateLimitStatus({ rateLimit, agent, language }: { rateLimit: RateLimits; agent: AgentName; language: 'en' | 'zh' }) {
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
@@ -244,7 +270,6 @@ type ComposerActions = {
   changeTaskModel: (model: string) => void
   switchAgent: (agent: AgentName) => void
   switchAccount: (accountId: string) => void
-  onPush: () => void
 }
 
 type TaskControlProps = {
@@ -275,15 +300,11 @@ const TaskComposer = memo(function TaskComposer({
   quotaModel,
   language,
   sendHint,
-  pushEnabled,
-  onPush,
 }: TaskControlProps & {
   disabled: boolean
   quotaBlocked: boolean
   quotaModel: string
   sendHint: string
-  pushEnabled: boolean
-  onPush: () => void
 }) {
   const [draft, setDraft] = useState('')
   const submit = () => {
@@ -293,7 +314,7 @@ const TaskComposer = memo(function TaskComposer({
   }
 
   const zh = language === 'zh'
-  return <div className="composer"><textarea disabled={disabled} placeholder={quotaBlocked ? (zh ? `${quotaModel} 额度已用完，请切换到 Luna 或等待额度重置` : `${quotaModel} quota exhausted. Switch to Luna or wait for the quota reset.`) : disabled ? (zh ? '请先处理上方审批请求' : 'Respond to the approval request above first') : `Ask ${agent} anything...`} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit() } }} /><button className="send-btn" onClick={submit} disabled={disabled} aria-label="Send message">↑</button>{pushEnabled && <button className="push-btn" onClick={onPush} disabled={disabled} aria-label="Push with local model">{zh ? 'Push' : 'Push'}</button>}<span className="composer-hint">{quotaBlocked ? (zh ? '额度重置后才能发送' : 'Sending resumes when quota resets') : sendHint}</span></div>
+  return <div className="composer"><textarea disabled={disabled} placeholder={quotaBlocked ? (zh ? `${quotaModel} 额度已用完，请切换到 Luna 或等待额度重置` : `${quotaModel} quota exhausted. Switch to Luna or wait for the quota reset.`) : disabled ? (zh ? '请先处理上方审批请求' : 'Respond to the approval request above first') : `Ask ${agent} anything...`} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit() } }} /><button className="send-btn" onClick={submit} disabled={disabled} aria-label="Send message">↑</button><span className="composer-hint">{quotaBlocked ? (zh ? '额度重置后才能发送' : 'Sending resumes when quota resets') : sendHint}</span></div>
 })
 
 let completionAudioContext: AudioContext | undefined
@@ -369,13 +390,12 @@ function App() {
   const [deepseekKeyDraft, setDeepseekKeyDraft] = useState('')
   const [localModelStatus, setLocalModelStatus] = useState<LocalModelStatus>({ configured: false, name: null, baseUrl: null, model: null, keyHint: null, contextWindow: null, autoCompactTokenLimit: null })
   const [localRegressionEnabled, setLocalRegressionEnabled] = useState(false)
-  const [pushUseLocalModel, setPushUseLocalModel] = useState(false)
   const [deepseekSaving, setDeepseekSaving] = useState(false)
   const [proxyStatus, setProxyStatus] = useState<ProxyStatus>({ url: null, systemProxy: null })
   const [proxyDraft, setProxyDraft] = useState('')
+  const [claudeContextWindow, setClaudeContextWindow] = useState<number | null>(null)
+  const [claudeAutoCompactPercent, setClaudeAutoCompactPercent] = useState<number | null>(null)
   const [checkpointsEnabled, setCheckpointsEnabled] = useState(false)
-  const [skills, setSkills] = useState<Skill[]>([])
-  const [selectedSkillNames, setSelectedSkillNames] = useState<string[]>([])
   const [modelsReloadKey, setModelsReloadKey] = useState(0)
   const completionSoundSettings = useRef({ enabled: completionSoundEnabled, quotaResetEnabled: quotaResetSoundEnabled, volume: completionSoundVolume, sound: completionSound })
   completionSoundSettings.current = { enabled: completionSoundEnabled, quotaResetEnabled: quotaResetSoundEnabled, volume: completionSoundVolume, sound: completionSound }
@@ -394,7 +414,7 @@ function App() {
   // reset-triggered refresh is not swallowed by an in-flight pre-reset poll.
   const codexRateLimitLoading = useRef<false | 'running' | 'pending'>(false)
   const claudeRateLimitLoading = useRef<false | 'running' | 'pending'>(false)
-  const composerActionsRef = useRef<ComposerActions>({ sendMessage: () => {}, changeTaskModel: () => {}, switchAgent: () => {}, switchAccount: () => {}, onPush: () => {} })
+  const composerActionsRef = useRef<ComposerActions>({ sendMessage: () => {}, changeTaskModel: () => {}, switchAgent: () => {}, switchAccount: () => {} })
   const [sent, setSent] = useState(false)
   const [newTaskOpen, setNewTaskOpen] = useState(false)
   const [newTaskTitle, setNewTaskTitle] = useState('')
@@ -431,6 +451,7 @@ function App() {
     })
   }
   const [sessionHistory, setSessionHistory] = useState<Array<{ role: 'user' | 'assistant'; text: string }>>([])
+  const [projectInstructions, setProjectInstructions] = useState<{ taskId: string; status: ProjectInstructionStatus } | null>(null)
   const [visibleChatCount, setVisibleChatCount] = useState(CHAT_HISTORY_PAGE_SIZE)
   const [historyCursor, setHistoryCursor] = useState<string | null>(null)
   const [historyLoading, setHistoryLoading] = useState(false)
@@ -531,6 +552,16 @@ function App() {
   const quotaExhausted = quotaIsExhausted(quotaForModel(effectiveModel, rateLimitsByLimitId, rateLimit))
   const activeAgent = tasks[activeTask]?.agent ?? 'Codex'
   const activeAccountId = tasks[activeTask]?.accountId ?? (activeAgent === 'Claude' ? 'claude-default' : 'codex-default')
+  const codexSelectionAccountId = newTaskOpen && newTaskAgent === 'Codex'
+    ? newTaskAccountId
+    : activeAgent === 'Codex'
+      ? activeAccountId
+      : localStorage.getItem('relay-codex-account') ?? 'codex-default'
+  const claudeSelectionAccountId = newTaskOpen && newTaskAgent === 'Claude'
+    ? newTaskAccountId
+    : activeAgent === 'Claude'
+      ? activeAccountId
+      : localStorage.getItem('relay-claude-account') ?? 'claude-default'
   // ChatGPT quota only gates Codex; Claude has its own usage limits.
   const activeQuotaExhausted = activeAgent === 'Codex' && quotaExhausted
   const newTaskQuotaExhausted = newTaskAgent === 'Codex' && quotaExhausted
@@ -686,17 +717,15 @@ function App() {
     }).catch(() => undefined)
     void authenticatedFetch('/api/settings/providers').then(async response => {
       if (!response.ok) return
-      const settings = await response.json() as { deepseek?: DeepSeekStatus; localModel?: LocalModelStatus; localRegressionEnabled?: boolean; pushUseLocalModel?: boolean; proxy?: ProxyStatus; checkpointsEnabled?: boolean }
+      const settings = await response.json() as { deepseek?: DeepSeekStatus; localModel?: LocalModelStatus; localRegressionEnabled?: boolean; proxy?: ProxyStatus; claudeContextWindow?: number | null; claudeAutoCompactPercent?: number | null; checkpointsEnabled?: boolean }
       if (settings.deepseek) setDeepseekStatus(settings.deepseek)
       if (settings.localModel) setLocalModelStatus(settings.localModel)
       setLocalRegressionEnabled(settings.localRegressionEnabled === true)
-      setPushUseLocalModel(settings.pushUseLocalModel === true)
       if (settings.proxy) setProxyStatus(settings.proxy)
       setCheckpointsEnabled(settings.checkpointsEnabled === true)
+      setClaudeContextWindow(settings.claudeContextWindow ?? null)
+      setClaudeAutoCompactPercent(settings.claudeAutoCompactPercent ?? null)
     }).catch(() => undefined)
-  }, [])
-  useEffect(() => {
-    listSkills().then(setSkills).catch(() => undefined)
   }, [])
   useEffect(() => {
     const available = agentAccounts.filter(account => account.agent === newTaskAgent)
@@ -710,9 +739,9 @@ function App() {
   useEffect(() => { if (selectedClaudeEffort) localStorage.setItem('relay-claude-effort', selectedClaudeEffort) }, [selectedClaudeEffort])
   useEffect(() => {
     let cancelled = false
-    void listClaudeModels(activeAgent === 'Claude' ? activeAccountId : localStorage.getItem('relay-claude-account') ?? 'claude-default').then(available => { if (!cancelled) setClaudeModels(available) }).catch(() => undefined)
+    void listClaudeModels(claudeSelectionAccountId).then(available => { if (!cancelled) setClaudeModels(available) }).catch(() => undefined)
     return () => { cancelled = true }
-  }, [activeAccountId, activeAgent, modelsReloadKey])
+  }, [claudeSelectionAccountId, modelsReloadKey])
   useEffect(() => { if (selectedEffort) localStorage.setItem('relay-codex-effort', selectedEffort) }, [selectedEffort])
   useEffect(() => {
     if (!selectedModelInfo || reasoningOptions.some(option => option.reasoningEffort === selectedEffort)) return
@@ -722,7 +751,7 @@ function App() {
     let cancelled = false
     const refreshModels = async () => {
       try {
-        const available = await listCodexModels(activeAgent === 'Codex' ? activeAccountId : localStorage.getItem('relay-codex-account') ?? 'codex-default')
+        const available = await listCodexModels(codexSelectionAccountId)
         if (cancelled) return
         const initialLoad = !modelsLoaded.current
         const activeTask = tasksRef.current[activeTaskRef.current]
@@ -762,7 +791,7 @@ function App() {
       window.clearInterval(timer)
       window.removeEventListener('focus', refreshIfStale)
     }
-  }, [activeAccountId, activeAgent, modelsReloadKey])
+  }, [codexSelectionAccountId, modelsReloadKey])
   useEffect(() => {
     const runningTasks = tasks.filter(task => task.state === 'running').length
     document.title = runningTasks ? `Relay (${runningTasks}) — Remote Coding Agents` : 'Relay — Remote Coding Agents'
@@ -790,7 +819,7 @@ function App() {
       return
     }
     codexRateLimitLoading.current = 'running'
-    void authenticatedFetch(`/api/account/rate-limits?accountId=${encodeURIComponent(activeAgent === 'Codex' ? activeAccountId : localStorage.getItem('relay-codex-account') ?? 'codex-default')}`).then(async response => {
+    void authenticatedFetch(`/api/account/rate-limits?accountId=${encodeURIComponent(codexSelectionAccountId)}`).then(async response => {
       const body = await response.json() as RateLimitResponse
       if (!response.ok) return
       const limitsById = body.rateLimitsByLimitId ?? {}
@@ -801,7 +830,7 @@ function App() {
       codexRateLimitLoading.current = false
       if (rerun) loadCodexRateLimit()
     })
-  }, [activeAccountId, activeAgent])
+  }, [codexSelectionAccountId])
 
   const loadClaudeRateLimit = useCallback(() => {
     if (claudeRateLimitLoading.current) {
@@ -809,7 +838,7 @@ function App() {
       return
     }
     claudeRateLimitLoading.current = 'running'
-    void authenticatedFetch(`/api/account/rate-limits?agent=Claude&accountId=${encodeURIComponent(activeAgent === 'Claude' ? activeAccountId : localStorage.getItem('relay-claude-account') ?? 'claude-default')}`).then(async response => {
+    void authenticatedFetch(`/api/account/rate-limits?agent=Claude&accountId=${encodeURIComponent(claudeSelectionAccountId)}`).then(async response => {
       if (!response.ok) return
       const body = await response.json() as { rateLimits?: RateLimits | null }
       setClaudeRateLimit(body.rateLimits ?? null)
@@ -818,7 +847,7 @@ function App() {
       claudeRateLimitLoading.current = false
       if (rerun) loadClaudeRateLimit()
     })
-  }, [activeAccountId, activeAgent])
+  }, [claudeSelectionAccountId])
 
   useEffect(() => {
     const loadRateLimits = () => {
@@ -911,7 +940,7 @@ function App() {
         tokenUsage?: Task['tokenUsage']
         approval?: NonNullable<Task['pendingApprovals']>[number]
         approvalId?: string
-        settings?: { autoApproveConfirmations?: boolean; autoAcceptDefaultMcpForms?: boolean; deepseek?: DeepSeekStatus; localModel?: LocalModelStatus; localRegressionEnabled?: boolean; pushUseLocalModel?: boolean; proxy?: ProxyStatus; checkpointsEnabled?: boolean }
+        settings?: { autoApproveConfirmations?: boolean; autoAcceptDefaultMcpForms?: boolean; deepseek?: DeepSeekStatus; localModel?: LocalModelStatus; localRegressionEnabled?: boolean; proxy?: ProxyStatus; claudeContextWindow?: number | null; claudeAutoCompactPercent?: number | null; checkpointsEnabled?: boolean }
         rateLimits?: RateLimits | null
         projectId?: string
         agent?: AgentName
@@ -948,10 +977,11 @@ function App() {
         if (message.type === 'task_agent_changed' && message.taskId && message.agent) setTasks(current => current.map(task => task.id === message.taskId ? { ...task, agent: message.agent!, accountId: message.accountId ?? task.accountId, color: message.agent === 'Codex' ? 'violet' : 'orange', model: message.model ?? undefined, reasoningEffort: message.reasoningEffort ?? undefined } : task))
         if (message.type === 'memory_changed' && message.projectId === projectId) setMemoryReloadKey(current => current + 1)
         if (message.type === 'provider_settings' && message.settings?.deepseek) {
+          setClaudeContextWindow(message.settings.claudeContextWindow ?? null)
+          setClaudeAutoCompactPercent(message.settings.claudeAutoCompactPercent ?? null)
           setDeepseekStatus(message.settings.deepseek)
           if (message.settings.localModel) setLocalModelStatus(message.settings.localModel)
           setLocalRegressionEnabled(message.settings.localRegressionEnabled === true)
-          setPushUseLocalModel(message.settings.pushUseLocalModel === true)
           if (message.settings.proxy) setProxyStatus(message.settings.proxy)
           setModelsReloadKey(current => current + 1)
         }
@@ -1003,9 +1033,32 @@ function App() {
     }
   }, [localProject?.id, language])
 
+  const activeHistoryTask = tasks[activeTask]
   useEffect(() => {
-    loadTaskEvents(tasks[activeTask]?.id)
-  }, [activeTask, tasks.length])
+    loadTaskEvents(activeHistoryTask?.id)
+  }, [activeHistoryTask?.id, activeHistoryTask?.agent, activeHistoryTask?.accountId, activeHistoryTask?.remoteSessionId])
+
+  useEffect(() => {
+    const taskId = activeHistoryTask?.id
+    setProjectInstructions(null)
+    if (!taskId) return
+    let stopped = false
+    let timer: number | undefined
+    let attempts = 0
+    const refresh = async () => {
+      const status = await getTaskProjectInstructions(taskId).catch(() => null)
+      if (stopped) return
+      setProjectInstructions(status ? { taskId, status } : null)
+      if (activeHistoryTask.state === 'running' && (activeHistoryTask.agent === 'Claude' || (!status?.loaded && ++attempts < 4))) {
+        timer = window.setTimeout(() => void refresh(), 5_000)
+      }
+    }
+    void refresh()
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+    }
+  }, [activeHistoryTask?.id, activeHistoryTask?.agent, activeHistoryTask?.accountId, activeHistoryTask?.remoteSessionId, activeHistoryTask?.state])
 
   const activityTaskKey = tasks.map(task => `${task.id ?? ''}:${task.title}`).join('|')
   useEffect(() => {
@@ -1040,9 +1093,8 @@ function App() {
     if (!draft.trim() || tasks[activeTask].state === 'waiting_for_approval') return
     const message = draft.trim()
     const task = tasks[activeTask]
-    const useLocal = pushUseLocalModel && localModelStatus.configured
-    const model = useLocal ? `${LOCAL_MODEL_PREFIX}${localModelStatus.model}` : (task.agent === 'Claude' ? claudeModel : effectiveModel)
-    const effort = useLocal ? '' : (task.agent === 'Claude' ? claudeEffort : effectiveEffort)
+    const model = task.agent === 'Claude' ? claudeModel : effectiveModel
+    const effort = task.agent === 'Claude' ? claudeEffort : effectiveEffort
     if (task.agent === 'Claude') {
       void apiAgentService.sendMessage(task, message, model || undefined, effort || undefined).then(() => {
         setTasks(current => current.map(item => item.id === task.id ? { ...item, state: 'running' } : item))
@@ -1050,36 +1102,11 @@ function App() {
       }).catch(error => notifyAgentError(error, 'Unable to send message'))
       return
     }
-    if (quotaExhausted && !useLocal) return
+    if (quotaExhausted) return
     void apiAgentService.sendMessage(task, message, model || undefined, effort || undefined).then(() => {
       setTasks(current => current.map(item => item.id === task.id ? { ...item, state: 'running' } : item))
       setSent(true)
     }).catch(error => notify(error instanceof Error ? error.message : 'Unable to send message'))
-  }
-
-  const handlePush = async () => {
-    const task = tasks[activeTask]
-    if (!task) return
-    if (!localModelStatus.configured) {
-      notify(language === 'zh' ? '请先配置本地模型' : 'Please configure a local model first')
-      return
-    }
-    const selectedSkills = skills.filter(s => selectedSkillNames.includes(s.name))
-    const skillsText = selectedSkills.length > 0
-      ? (language === 'zh'
-        ? ` 使用以下 skill：${selectedSkills.map(s => s.name).join('、')}。`
-        : ` Use the following skills: ${selectedSkills.map(s => s.name).join(', ')}.`)
-      : ''
-    const pushPrompt = language === 'zh'
-      ? `请触发本地模型的 skill：1) 执行门禁检查（运行 CI、编写单测/e2e）2) 评估结果 3) 如果通过则提交代码并推送到仓库。请在执行过程中实时输出每一步的结果。${skillsText}`
-      : `Please trigger the local model skill: 1) Perform gate checks (run CI, write unit tests/e2e) 2) Evaluate results 3) If passing, commit code and push to repository. Output each step result in real time.${skillsText}`
-    void apiAgentService.sendMessage(task, pushPrompt).then(() => {
-      setTasks(current => current.map(item => item.id === task.id ? { ...item, state: 'running' } : item))
-      setSent(true)
-    }).catch(error => {
-      if (task.agent === 'Claude') notifyAgentError(error, 'Unable to send message')
-      else notify(error instanceof Error ? error.message : 'Unable to send message')
-    })
   }
 
   const compactTask = (task: Task) => {
@@ -1209,7 +1236,7 @@ function App() {
     }).catch(error => notifyAgentError(error, 'Unable to switch account'))
   }
 
-  composerActionsRef.current = { sendMessage, changeTaskModel, switchAgent, switchAccount, onPush: handlePush }
+  composerActionsRef.current = { sendMessage, changeTaskModel, switchAgent, switchAccount }
 
   const changeTaskEffort = (effort: string) => {
     const task = tasks[activeTask]
@@ -1267,8 +1294,7 @@ function App() {
       setActiveTask(0)
       setRecoverableTasks(current => current.filter(item => item.id !== sessionId))
       setRecoverTasksOpen(false)
-      setLiveEvents([])
-      setSessionHistory([])
+      if (tasksRef.current[activeTaskRef.current]?.id === restored.id) loadTaskEvents(restored.id)
       notify(language === 'zh' ? '任务已恢复，可以继续对话' : 'Task restored. You can continue the conversation.')
     } catch (error) { notify(error instanceof Error ? error.message : 'Unable to restore task') }
   }
@@ -1299,23 +1325,23 @@ function App() {
     }).catch(error => notify(error instanceof Error ? error.message : 'Unable to save approval settings'))
   }
 
-  const saveProviderSettings = (change: { deepseekApiKey?: string | null; localModel?: { name: string; baseUrl: string; model: string; contextWindow?: number | null; autoCompactTokenLimit?: number | null; apiKey?: string | null } | null; localRegressionEnabled?: boolean; pushUseLocalModel?: boolean; httpProxy?: string | null; checkpointsEnabled?: boolean }, savedMessage: string) => {
+  const saveProviderSettings = (change: { deepseekApiKey?: string | null; localModel?: { name: string; baseUrl: string; model: string; contextWindow?: number | null; autoCompactTokenLimit?: number | null; apiKey?: string | null } | null; localRegressionEnabled?: boolean; httpProxy?: string | null; claudeContextWindow?: number | null; claudeAutoCompactPercent?: number | null; checkpointsEnabled?: boolean }, savedMessage: string) => {
     const previousLocalRegressionEnabled = localRegressionEnabled
     if (typeof change.localRegressionEnabled === 'boolean') setLocalRegressionEnabled(change.localRegressionEnabled)
-    if (typeof change.pushUseLocalModel === 'boolean') setPushUseLocalModel(change.pushUseLocalModel)
     setDeepseekSaving(true)
     void authenticatedFetch('/api/settings/providers', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(change),
     }).then(async response => {
-      const result = await response.json() as { deepseek?: DeepSeekStatus; localModel?: LocalModelStatus; localRegressionEnabled?: boolean; pushUseLocalModel?: boolean; proxy?: ProxyStatus; checkpointsEnabled?: boolean; restartPending?: boolean; error?: string }
+      const result = await response.json() as { deepseek?: DeepSeekStatus; localModel?: LocalModelStatus; localRegressionEnabled?: boolean; proxy?: ProxyStatus; claudeContextWindow?: number | null; claudeAutoCompactPercent?: number | null; checkpointsEnabled?: boolean; restartPending?: boolean; error?: string }
       if (!response.ok || !result.deepseek) throw new Error(result.error ?? 'Unable to save settings')
       setDeepseekStatus(result.deepseek)
       if (result.localModel) setLocalModelStatus(result.localModel)
       setLocalRegressionEnabled(result.localRegressionEnabled === true)
-      setPushUseLocalModel(result.pushUseLocalModel === true)
       setCheckpointsEnabled(result.checkpointsEnabled === true)
+      setClaudeContextWindow(result.claudeContextWindow ?? null)
+      setClaudeAutoCompactPercent(result.claudeAutoCompactPercent ?? null)
       if (result.proxy) setProxyStatus(result.proxy)
       if ('deepseekApiKey' in change) setDeepseekKeyDraft('')
       if ('httpProxy' in change) setProxyDraft('')
@@ -1449,7 +1475,7 @@ function App() {
   if (loading) return <div className="loading-screen">Loading local tasks…</div>
   if (!localProject) return <div className="loading-screen"><div className="empty-home"><FolderGit2 size={24} /><h1>Choose a local project</h1><p>Select a Git repository to load its local Codex session history.</p><button className="primary-btn" onClick={openProjectPicker}><Plus size={16} /> Choose project</button></div>{projectPickerOpen && <div className="modal-backdrop" onClick={() => setProjectPickerOpen(false)}><div className="modal project-picker" onClick={event => event.stopPropagation()}><div className="modal-header"><div><span className="eyebrow">LOCAL PROJECT</span><h2>Choose a Git repository</h2></div><button className="icon-btn" onClick={() => setProjectPickerOpen(false)}><X size={18} /></button></div><p className="picker-path">{directory?.path ?? 'Loading…'}</p>{directory?.parent && <button className="parent-directory" onClick={() => browseDirectory(directory.parent ?? undefined)}>← Parent folder</button>}{projectPickerError && <p className="picker-error">{projectPickerError}</p>}<div className="directory-list">{directory?.items.map(item => <div className="directory-row" key={item.path}><button className="directory-open" onClick={() => browseDirectory(item.path)}><FolderGit2 size={16} /><span>{item.name}</span>{item.isGit && <small>Git repository</small>}</button>{item.isGit && <button className="secondary-btn" onClick={() => selectProject(item.path)}>Select</button>}</div>)}</div><p className="picker-hint">Choose a Git repository to load its local Codex session history.</p></div></div>}</div>
   // The Overview stays reachable without tasks so a missing agent can be installed first.
-  if (tasks.length === 0 && activeView === 'projects') return <div className="loading-screen"><div className="empty-home"><Sparkles size={24} /><h1>No local Codex sessions yet</h1><p>Create a task to start a session in {localProject.name}.</p><button className="primary-btn" onClick={() => setNewTaskOpen(true)}><Plus size={16} /> Start a task</button><button className="secondary-btn" onClick={() => void openDeletedTasks()}><Archive size={15} /> {language === 'zh' ? '浏览历史记录' : 'Browse history'}</button>{recoverTasksModal}{newTaskOpen && <div className="modal-backdrop" onClick={() => setNewTaskOpen(false)}><div className="modal" onClick={event => event.stopPropagation()}><div className="modal-header"><div><span className="eyebrow">NEW SESSION</span><h2>Start a task</h2></div><button className="icon-btn" onClick={() => setNewTaskOpen(false)}><X size={18} /></button></div><label>Agent<select value={newTaskAgent} onChange={event => setNewTaskAgent(event.target.value as AgentName)}><option>Codex</option><option>Claude</option></select></label>{newTaskAgent === 'Codex' ? <><label>Model<select value={selectedModel} disabled={!models.length} onChange={event => setSelectedModel(event.target.value)}>{models.map(model => <option key={model.model} value={model.model}>{model.displayName || model.model}</option>)}</select></label><label>Reasoning level<select value={selectedEffort} disabled={!reasoningOptions.length} onChange={event => setSelectedEffort(event.target.value)}>{reasoningOptions.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort}>{option.reasoningEffort}</option>)}</select></label></> : <><label>Model<select value={claudeModel} disabled={!claudeModels.length} onChange={event => setSelectedClaudeModel(event.target.value)}>{claudeModels.map(model => <option key={model.model} value={model.model}>{model.displayName || model.model}</option>)}</select></label><label>Reasoning level<select value={claudeEffort} disabled={!claudeReasoningOptions.length} onChange={event => setSelectedClaudeEffort(event.target.value)}>{claudeReasoningOptions.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort}>{option.reasoningEffort}</option>)}</select></label></>}<button className="secondary-btn" onClick={() => { setNewTaskOpen(false); void openDeletedTasks() }}><Archive size={15} /> {language === 'zh' ? '从历史会话继续' : 'Continue from history'}</button><label>Task<textarea autoFocus disabled={newTaskQuotaExhausted} value={newTaskTitle} onChange={event => setNewTaskTitle(event.target.value)} placeholder={`Describe what you want ${newTaskAgent} to do…`} /></label><div className="modal-actions"><button className="secondary-btn" onClick={() => setNewTaskOpen(false)}>Cancel</button><button className="primary-btn" disabled={newTaskQuotaExhausted} onClick={createTask}><Zap size={15} /> Start task</button></div></div></div>}</div></div>
+  if (tasks.length === 0 && activeView === 'projects') return <div className="loading-screen"><div className="empty-home"><Sparkles size={24} /><h1>No local Codex sessions yet</h1><p>Create a task to start a session in {localProject.name}.</p><button className="primary-btn" onClick={() => setNewTaskOpen(true)}><Plus size={16} /> Start a task</button><button className="secondary-btn" onClick={() => void openDeletedTasks()}><Archive size={15} /> {language === 'zh' ? '浏览历史记录' : 'Browse history'}</button>{recoverTasksModal}{newTaskOpen && <div className="modal-backdrop" onClick={() => setNewTaskOpen(false)}><div className="modal" onClick={event => event.stopPropagation()}><div className="modal-header"><div><span className="eyebrow">NEW SESSION</span><h2>Start a task</h2></div><button className="icon-btn" onClick={() => setNewTaskOpen(false)} aria-label={language === 'zh' ? '关闭' : 'Close'}><X size={18} /></button></div><label>Agent<select value={newTaskAgent} onChange={event => setNewTaskAgent(event.target.value as AgentName)}><option>Codex</option><option>Claude</option></select></label><label>{language === 'zh' ? '账号' : 'Account'}<select aria-label={language === 'zh' ? '账号' : 'Account'} value={newTaskAccountId} disabled={!agentAccounts.some(account => account.agent === newTaskAgent)} onChange={event => { const accountId = event.target.value; setNewTaskAccountId(accountId); localStorage.setItem(`relay-${newTaskAgent.toLowerCase()}-account`, accountId) }}>{agentAccounts.filter(account => account.agent === newTaskAgent).map(account => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>{newTaskAgent === 'Codex' ? <><label>Model<select value={selectedModel} disabled={!models.length} onChange={event => setSelectedModel(event.target.value)}>{models.map(model => <option key={model.model} value={model.model}>{model.displayName || model.model}</option>)}</select></label><label>Reasoning level<select value={selectedEffort} disabled={!reasoningOptions.length} onChange={event => setSelectedEffort(event.target.value)}>{reasoningOptions.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort}>{option.reasoningEffort}</option>)}</select></label></> : <><label>Model<select value={claudeModel} disabled={!claudeModels.length} onChange={event => setSelectedClaudeModel(event.target.value)}>{claudeModels.map(model => <option key={model.model} value={model.model}>{model.displayName || model.model}</option>)}</select></label><label>Reasoning level<select value={claudeEffort} disabled={!claudeReasoningOptions.length} onChange={event => setSelectedClaudeEffort(event.target.value)}>{claudeReasoningOptions.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort}>{option.reasoningEffort}</option>)}</select></label></>}<button className="secondary-btn" onClick={() => { setNewTaskOpen(false); void openDeletedTasks() }}><Archive size={15} /> {language === 'zh' ? '从历史会话继续' : 'Continue from history'}</button><label>Task<textarea autoFocus disabled={newTaskQuotaExhausted} value={newTaskTitle} onChange={event => setNewTaskTitle(event.target.value)} placeholder={`Describe what you want ${newTaskAgent} to do…`} /></label><div className="modal-actions"><button className="secondary-btn" onClick={() => setNewTaskOpen(false)}>Cancel</button><button className="primary-btn" disabled={newTaskQuotaExhausted} onClick={createTask}><Zap size={15} /> Start task</button></div></div></div>}</div></div>
 
   return <div className={`app-shell reading-${readingSize}${taskMaximized ? ' task-maximized' : ''}${sidebarOpen ? '' : ' sidebar-collapsed'}`}>
     <header className="topbar">
@@ -1480,25 +1506,33 @@ function App() {
         <section className="project-hero project-page-hero"><div><div className="hero-title"><h1>{localProject?.name ?? 'Local project'}</h1><span className="repo-pill"><FolderGit2 size={13} /> Git repository</span></div><p className="path">{localProject?.path ?? ''}</p></div><div className="branch"><span className="branch-icon">⌘</span> {localProject?.branch ?? '—'} <span className="clean-dot" /> {localProject?.clean ? 'Clean' : 'Changed'}</div></section>
         <div className="section-heading recent-task-heading"><div><span className="eyebrow">{text.projectActivity}</span><h2>{text.recentTasks}<span className="active-task-count"><span className="pulse" />{tasks.filter(task => task.state === 'running').length} {language === 'zh' ? '运行中' : 'running'}</span></h2></div><div className="recent-task-controls"><label className="recent-task-select-label" title={tasks[activeTask]?.title}><span className="sr-only">{text.recentTasks}</span><select className="recent-task-select desktop-task-select" value={tasks[activeTask] ? String(activeTask) : ''} onChange={event => { const index = Number(event.target.value); if (Number.isInteger(index)) activateTask(index) }} aria-label={text.recentTasks}><option value="" disabled>{language === 'zh' ? '选择任务' : 'Select a task'}</option>{taskSelectOptions.map(({ task, index, selected }) => <option key={`${task.id}-${index}`} value={index}>{taskOptionLabel(task, selected)}</option>)}</select><select className="recent-task-select mobile-task-select" value={tasks[activeTask] ? String(activeTask) : ''} onChange={event => { const index = Number(event.target.value); if (Number.isInteger(index)) activateTask(index) }} aria-label={language === 'zh' ? '选择任务（精简名称）' : 'Select a task (short names)'}><option value="" disabled>{language === 'zh' ? '选择任务' : 'Select a task'}</option>{taskSelectOptions.map(({ task, index, selected }) => <option key={`${task.id}-${index}`} value={index}>{taskOptionLabel(task, selected, true)}</option>)}</select><ChevronDown size={14} /></label><button className={`filter ${taskSearchOpen ? 'active' : ''}`} onClick={() => setTaskSearchOpen(current => !current)} aria-label={text.searchTasks} title={text.searchTasks}><Search size={15} /><span>{text.searchTasks}</span></button></div></div>
         {taskSearchOpen && <div className="task-search"><Search size={15} /><input autoFocus value={taskQuery} onChange={event => setTaskQuery(event.target.value)} placeholder={text.searchTasks} /><button onClick={() => { setTaskQuery(''); setTaskSearchOpen(false) }} aria-label="Close search"><X size={15} /></button></div>}
-        {activeView === 'projects' && taskControlProps && <TaskControlRow {...taskControlProps} className="task-top-controls mobile-task-controls" />}
+        {activeView === 'projects' && taskControlProps && <details className="task-top-controls mobile-task-controls">
+          <summary>
+            <span>{taskControlProps.agent}</span>
+            <span>{taskControlProps.models.find(item => item.model === taskControlProps.model)?.displayName || taskControlProps.model || (language === 'zh' ? '模型' : 'Model')}</span>
+            {taskControlProps.effort && <span>{taskControlProps.effort}</span>}
+          </summary>
+          <TaskControlRow {...taskControlProps} className="mobile-task-options" />
+        </details>}
         <div className="task-preview-workspace" ref={executionWorkspaceRef}>
             {!executionLogsCollapsed && <><button className="execution-log-backdrop" onClick={collapseExecutionLogs} aria-label={language === 'zh' ? '关闭执行日志' : 'Close execution logs'} /><aside ref={executionLogSidebarRef} className="execution-log-sidebar" style={{ width: executionLogWidth }}><ExecutionLogPanel key={activeTaskId} logs={activeExecutionLogs} taskState={tasks[activeTask].state} language={language} onCollapse={collapseExecutionLogs} /></aside><div className="execution-log-resize" role="separator" tabIndex={0} aria-valuemin={220} aria-valuemax={Math.floor((executionWorkspaceRef.current?.clientWidth ?? window.innerWidth) / 2)} aria-valuenow={executionLogWidth} aria-orientation="vertical" aria-label={language === 'zh' ? '调整日志栏宽度' : 'Resize execution log panel'} onPointerDown={event => { resizingExecutionLogs.current = true; pendingExecutionLogWidth.current = executionLogWidth; event.currentTarget.setPointerCapture(event.pointerId) }} onPointerMove={event => { if (resizingExecutionLogs.current) resizeExecutionLogsTo(event.clientX) }} onPointerUp={event => finishExecutionLogResize(event.clientX)} onPointerCancel={() => finishExecutionLogResize()} onKeyDown={event => { if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return; event.preventDefault(); const maxWidth = Math.floor((executionWorkspaceRef.current?.clientWidth ?? window.innerWidth) / 2); setExecutionLogWidth(width => Math.max(220, Math.min(maxWidth, width + (event.key === 'ArrowRight' ? 16 : -16)))) }} /> </>}
             <div className="task-preview">
             <div className="preview-top"><div className="preview-title"><span className="eyebrow">{text.selectedTask}</span><div className="preview-task-heading">{taskMaximized && <span className="maximized-project-name" title={localProject?.name ?? 'Local project'}>{localProject?.name ?? 'Local project'}</span>}<h3 title={tasks[activeTask].title}>{truncateTaskTitle(tasks[activeTask].title)}</h3></div></div><div className="preview-actions"><button className="execution-log-toggle" onClick={() => setExecutionLogsCollapsed(current => !current)} aria-expanded={!executionLogsCollapsed} title={language === 'zh' ? '显示或收起执行日志' : 'Show or hide execution logs'}><span>⌁</span>{language === 'zh' ? `日志 ${activeExecutionLogs.length}` : `Logs ${activeExecutionLogs.length}`}</button><button className="task-maximize-toggle" onClick={toggleTaskMaximized} aria-pressed={taskMaximized} aria-label={taskMaximized ? (language === "zh" ? "退出任务专注模式" : "Exit task focus mode") : (language === "zh" ? "最大化当前任务" : "Maximize current task")} title={taskMaximized ? (language === "zh" ? "退出专注模式（Esc）" : "Exit focus mode (Esc)") : (language === "zh" ? "最大化当前任务" : "Maximize current task")}>{taskMaximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button>{(tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval') && <button className="secondary-btn task-interrupt" onClick={() => interruptTask(tasks[activeTask])}><Square size={13} /> {language === 'zh' ? '中断' : 'Interrupt'}</button>}{tasks[activeTask].remoteSessionId && tasks[activeTask].state !== 'running' && tasks[activeTask].state !== 'waiting_for_approval' && <button className="secondary-btn task-interrupt task-compact" onClick={() => compactTask(tasks[activeTask])} title={language === 'zh' ? '把之前的对话总结成摘要，之后每轮读取的上下文更少。压缩本身会消耗一次额度。' : 'Summarize the conversation so later turns read less context. Compacting itself uses some quota.'}><Shrink size={13} /> {language === 'zh' ? '压缩上下文' : 'Compact'}</button>}<button className="icon-btn selected-task-delete" onClick={() => deleteTask(tasks[activeTask], activeTask)} disabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval'} title={language === 'zh' ? '从 Relay 删除任务' : 'Remove task from Relay'} aria-label={language === 'zh' ? `删除 ${tasks[activeTask].title}` : `Delete ${tasks[activeTask].title}`}><Trash2 size={14} /></button></div></div>
             <div className="preview-agent"><span className={`task-agent ${tasks[activeTask].color}`}>{tasks[activeTask].agent === 'Codex' ? 'C' : '✦'}</span><span>{tasks[activeTask].agent}</span><span className={`status-badge ${tasks[activeTask].state}`}>{tasks[activeTask].state === 'running' ? <><span className="worker-animation" role="img" aria-label="Agent is working">🧑‍🔧<span>🔨</span></span> {statusLabel(tasks[activeTask].state)}</> : statusLabel(tasks[activeTask].state)}</span><TaskDuration task={tasks[activeTask]} language={language} />{tasks[activeTask].handoffTokens ? <span className="handoff-tokens" title={language === 'zh' ? '交接内容和检查点规则的估算 token' : 'Estimated tokens for handoffs and checkpoint rules'}>{language === 'zh' ? '交接' : 'Handoff'} ~{tasks[activeTask].handoffTokens.toLocaleString()} tokens</span> : null}</div>
             {(tasks[activeTask].pendingApprovals ?? []).map(approval => <ApprovalCard key={approval.id} approval={approval} agent={tasks[activeTask].agent} language={language} onRespond={response => respondToApproval(tasks[activeTask], approval.id, response)} />)}
+            {projectInstructions && projectInstructions.taskId === tasks[activeTask].id && <ProjectInstructions status={projectInstructions.status} language={language} />}
             <ChatTranscript key={tasks[activeTask].id} messages={chatMessages} agent={tasks[activeTask].agent} language={language} hasOlder={historyCursor != null} loadingOlder={historyLoading} onLoadOlder={loadOlderTaskHistory} />
             {tasks[activeTask].state === 'failed' && <div className="agent-switch-banner"><span>{language === 'zh' ? `${tasks[activeTask].agent} 没能完成这一轮（例如额度用完）。可以换另一个 Agent 接着做，进度会自动交接。` : `${tasks[activeTask].agent} could not finish this turn (for example, a usage limit). Another agent can continue with a handoff.`}</span><button className="primary-btn" onClick={() => switchAgent(tasks[activeTask].agent === 'Codex' ? 'Claude' : 'Codex')}>{language === 'zh' ? `切换到 ${tasks[activeTask].agent === 'Codex' ? 'Claude' : 'Codex'} 继续` : `Continue with ${tasks[activeTask].agent === 'Codex' ? 'Claude' : 'Codex'}`}</button></div>}
             {sent && <div className="sent-note"><span className="pulse" /> Message sent to {tasks[activeTask].agent}</div>}
-            <TaskComposer actions={composerActionsRef} agent={tasks[activeTask].agent} accounts={agentAccounts} accountId={tasks[activeTask].accountId ?? (tasks[activeTask].agent === 'Claude' ? 'claude-default' : 'codex-default')} disabled={activeQuotaExhausted || tasks[activeTask].state === 'waiting_for_approval'} quotaBlocked={activeQuotaExhausted} quotaModel={agentModel || (language === 'zh' ? '当前模型' : 'Current model')} language={language} models={agentModels} model={agentModel} modelDisabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval' || agentModels.length === 0} agentSwitchDisabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval'} effortOptions={agentReasoningOptions} effort={agentEffort} effortDisabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval'} onEffortChange={changeTaskEffort} sendHint={text.sendHint} pushEnabled={pushUseLocalModel} onPush={handlePush} />
+            <TaskComposer actions={composerActionsRef} agent={tasks[activeTask].agent} accounts={agentAccounts} accountId={tasks[activeTask].accountId ?? (tasks[activeTask].agent === 'Claude' ? 'claude-default' : 'codex-default')} disabled={activeQuotaExhausted || tasks[activeTask].state === 'waiting_for_approval'} quotaBlocked={activeQuotaExhausted} quotaModel={agentModel || (language === 'zh' ? '当前模型' : 'Current model')} language={language} models={agentModels} model={agentModel} modelDisabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval' || agentModels.length === 0} agentSwitchDisabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval'} effortOptions={agentReasoningOptions} effort={agentEffort} effortDisabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval'} onEffortChange={changeTaskEffort} sendHint={text.sendHint} />
             </div>
         </div></>}
-        {activeView === 'agents' && <AgentSettingsPage accounts={agentAccounts} language={language} onAccountsChanged={setAgentAccounts} onUseAccount={account => { setNewTaskAgent(account.agent); setNewTaskAccountId(account.id); localStorage.setItem(`relay-${account.agent.toLowerCase()}-account`, account.id); setModelsReloadKey(key => key + 1); notify(language === 'zh' ? `新任务将使用 ${account.name}` : `New tasks will use ${account.name}`) }} deepseekStatus={deepseekStatus} deepseekKeyDraft={deepseekKeyDraft} onDeepseekKeyDraftChange={setDeepseekKeyDraft} onSaveDeepseekKey={saveDeepseekKey} localModelStatus={localModelStatus} onSaveLocalModel={saveLocalModel} localRegressionEnabled={localRegressionEnabled} onLocalRegressionChange={enabled => saveProviderSettings({ localRegressionEnabled: enabled }, enabled ? (language === 'zh' ? '已开启本地提交前回归' : 'Local pre-commit regression enabled') : (language === 'zh' ? '已关闭本地提交前回归' : 'Local pre-commit regression disabled'))} pushUseLocalModel={pushUseLocalModel} onPushUseLocalModelChange={enabled => saveProviderSettings({ pushUseLocalModel: enabled }, enabled ? (language === 'zh' ? '已开启 push 使用本地模型' : 'Push with local model on') : (language === 'zh' ? '已关闭 push 使用本地模型' : 'Push with local model off'))} providerSaving={deepseekSaving} checkpointsEnabled={checkpointsEnabled} onCheckpointsChange={enabled => saveProviderSettings({ checkpointsEnabled: enabled }, enabled ? (language === 'zh' ? '已开启交接检查点' : 'Handoff checkpoints on') : (language === 'zh' ? '已关闭交接检查点' : 'Handoff checkpoints off'))} />}
+        {activeView === 'agents' && <AgentSettingsPage claudeContextWindow={claudeContextWindow} claudeAutoCompactPercent={claudeAutoCompactPercent} onSaveClaudeContext={change => saveProviderSettings(change, language === 'zh' ? 'Claude 上下文设置已保存，下次发送生效' : 'Claude context settings saved for the next turn')} accounts={agentAccounts} language={language} onAccountsChanged={setAgentAccounts} onUseAccount={account => { setNewTaskAgent(account.agent); setNewTaskAccountId(account.id); localStorage.setItem(`relay-${account.agent.toLowerCase()}-account`, account.id); setModelsReloadKey(key => key + 1); notify(language === 'zh' ? `新任务将使用 ${account.name}` : `New tasks will use ${account.name}`) }} deepseekStatus={deepseekStatus} deepseekKeyDraft={deepseekKeyDraft} onDeepseekKeyDraftChange={setDeepseekKeyDraft} onSaveDeepseekKey={saveDeepseekKey} localModelStatus={localModelStatus} onSaveLocalModel={saveLocalModel} localRegressionEnabled={localRegressionEnabled} onLocalRegressionChange={enabled => saveProviderSettings({ localRegressionEnabled: enabled }, enabled ? (language === 'zh' ? '已开启本地提交前回归' : 'Local pre-commit regression enabled') : (language === 'zh' ? '已关闭本地提交前回归' : 'Local pre-commit regression disabled'))} providerSaving={deepseekSaving} checkpointsEnabled={checkpointsEnabled} onCheckpointsChange={enabled => saveProviderSettings({ checkpointsEnabled: enabled }, enabled ? (language === 'zh' ? '已开启交接检查点' : 'Handoff checkpoints on') : (language === 'zh' ? '已关闭交接检查点' : 'Handoff checkpoints off'))} />}
       </main>
     </div>
     {recoverTasksModal}
     {projectPickerOpen && <div className="modal-backdrop" onClick={() => setProjectPickerOpen(false)}><div className="modal project-picker" onClick={event => event.stopPropagation()}><div className="modal-header"><div><span className="eyebrow">LOCAL PROJECT</span><h2>Choose a Git repository</h2></div><button className="icon-btn" onClick={() => setProjectPickerOpen(false)}><X size={18} /></button></div><p className="picker-path">{directory?.path ?? 'Loading…'}</p>{directory?.parent && <button className="parent-directory" onClick={() => browseDirectory(directory.parent ?? undefined)}>← Parent folder</button>}{projectPickerError && <p className="picker-error">{projectPickerError}</p>}<div className="directory-list">{directory?.items.map(item => <div className="directory-row" key={item.path}><button className="directory-open" onClick={() => browseDirectory(item.path)}><FolderGit2 size={16} /><span>{item.name}</span>{item.isGit && <small>Git repository</small>}</button>{item.isGit && <button className="secondary-btn" onClick={() => selectProject(item.path)}>Select</button>}</div>)}</div><p className="picker-hint">Choose a Git repository to load its local Codex session history.</p></div></div>}
-    {newTaskOpen && <div className="modal-backdrop" onClick={() => setNewTaskOpen(false)}><div className="modal" onClick={event => event.stopPropagation()}><div className="modal-header"><div><span className="eyebrow">NEW SESSION</span><h2>Start a task</h2></div><button className="icon-btn" onClick={() => setNewTaskOpen(false)}><X size={18} /></button></div><label>Agent<select value={newTaskAgent} onChange={event => setNewTaskAgent(event.target.value as AgentName)}><option>Codex</option><option>Claude</option></select></label>{newTaskAgent === 'Codex' ? <><label>Model<select value={selectedModel} disabled={!models.length} onChange={event => setSelectedModel(event.target.value)}>{models.map(model => <option key={model.model} value={model.model}>{model.displayName || model.model}</option>)}</select></label><label>Reasoning level<select value={selectedEffort} disabled={!reasoningOptions.length} onChange={event => setSelectedEffort(event.target.value)}>{reasoningOptions.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort}>{option.reasoningEffort}</option>)}</select></label></> : <><label>Model<select value={claudeModel} disabled={!claudeModels.length} onChange={event => setSelectedClaudeModel(event.target.value)}>{claudeModels.map(model => <option key={model.model} value={model.model}>{model.displayName || model.model}</option>)}</select></label><label>Reasoning level<select value={claudeEffort} disabled={!claudeReasoningOptions.length} onChange={event => setSelectedClaudeEffort(event.target.value)}>{claudeReasoningOptions.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort}>{option.reasoningEffort}</option>)}</select></label></>}<button className="secondary-btn" onClick={() => { setNewTaskOpen(false); void openDeletedTasks() }}><Archive size={15} /> {language === 'zh' ? '从历史会话继续' : 'Continue from history'}</button><label>Task<textarea autoFocus disabled={newTaskQuotaExhausted} value={newTaskTitle} onChange={event => setNewTaskTitle(event.target.value)} placeholder={`Describe what you want ${newTaskAgent} to do…`} /></label><div className="modal-actions"><button className="secondary-btn" onClick={() => setNewTaskOpen(false)}>Cancel</button><button className="primary-btn" disabled={newTaskQuotaExhausted} onClick={createTask}><Zap size={15} /> Start task</button></div></div></div>}
+    {newTaskOpen && <div className="modal-backdrop" onClick={() => setNewTaskOpen(false)}><div className="modal" onClick={event => event.stopPropagation()}><div className="modal-header"><div><span className="eyebrow">NEW SESSION</span><h2>Start a task</h2></div><button className="icon-btn" onClick={() => setNewTaskOpen(false)} aria-label={language === 'zh' ? '关闭' : 'Close'}><X size={18} /></button></div><label>Agent<select value={newTaskAgent} onChange={event => setNewTaskAgent(event.target.value as AgentName)}><option>Codex</option><option>Claude</option></select></label><label>{language === 'zh' ? '账号' : 'Account'}<select aria-label={language === 'zh' ? '账号' : 'Account'} value={newTaskAccountId} disabled={!agentAccounts.some(account => account.agent === newTaskAgent)} onChange={event => { const accountId = event.target.value; setNewTaskAccountId(accountId); localStorage.setItem(`relay-${newTaskAgent.toLowerCase()}-account`, accountId) }}>{agentAccounts.filter(account => account.agent === newTaskAgent).map(account => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>{newTaskAgent === 'Codex' ? <><label>Model<select value={selectedModel} disabled={!models.length} onChange={event => setSelectedModel(event.target.value)}>{models.map(model => <option key={model.model} value={model.model}>{model.displayName || model.model}</option>)}</select></label><label>Reasoning level<select value={selectedEffort} disabled={!reasoningOptions.length} onChange={event => setSelectedEffort(event.target.value)}>{reasoningOptions.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort}>{option.reasoningEffort}</option>)}</select></label></> : <><label>Model<select value={claudeModel} disabled={!claudeModels.length} onChange={event => setSelectedClaudeModel(event.target.value)}>{claudeModels.map(model => <option key={model.model} value={model.model}>{model.displayName || model.model}</option>)}</select></label><label>Reasoning level<select value={claudeEffort} disabled={!claudeReasoningOptions.length} onChange={event => setSelectedClaudeEffort(event.target.value)}>{claudeReasoningOptions.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort}>{option.reasoningEffort}</option>)}</select></label></>}<button className="secondary-btn" onClick={() => { setNewTaskOpen(false); void openDeletedTasks() }}><Archive size={15} /> {language === 'zh' ? '从历史会话继续' : 'Continue from history'}</button><label>Task<textarea autoFocus disabled={newTaskQuotaExhausted} value={newTaskTitle} onChange={event => setNewTaskTitle(event.target.value)} placeholder={`Describe what you want ${newTaskAgent} to do…`} /></label><div className="modal-actions"><button className="secondary-btn" onClick={() => setNewTaskOpen(false)}>Cancel</button><button className="primary-btn" disabled={newTaskQuotaExhausted} onClick={createTask}><Zap size={15} /> Start task</button></div></div></div>}
     {notice && <div className="demo-toast"><span className="pulse" /> {notice}{noticeAction && <button className="toast-action" onClick={noticeAction.run}>{noticeAction.label}</button>}</div>}
   </div>
 }

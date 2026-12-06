@@ -5,6 +5,17 @@ import type { Task, TokenUsage } from '../../protocol/src/types.js'
 
 type SessionIndexEntry = { id: string; thread_name?: string; updated_at?: string }
 
+export function sessionForTaskHistory(task: Pick<Task, 'agent' | 'accountId' | 'remoteSessionId' | 'agentSessions'>) {
+  if (task.remoteSessionId) return { agent: task.agent, accountId: task.accountId, sessionId: task.remoteSessionId }
+  const parked = Object.entries(task.agentSessions ?? {})
+    .filter(([key, session]) => /^(Codex|Claude)(:|$)/.test(key) && session.sessionId)
+    .sort(([, a], [, b]) => b.lastSequence - a.lastSequence)[0]
+  if (!parked?.[1].sessionId) return undefined
+  const [key, session] = parked
+  const [agent, legacyAccount] = key.split(':')
+  return { agent: agent === 'Claude' ? 'Claude' as const : 'Codex' as const, accountId: session.accountId ?? legacyAccount, sessionId: parked[1].sessionId }
+}
+
 const defaultCodexHome = process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex')
 const MAX_SESSION_METADATA_BYTES = 1024 * 1024
 const MAX_HISTORY_BYTES = 8 * 1024 * 1024
@@ -21,8 +32,8 @@ function readFileSlice(file: string, fromEnd: boolean, maxBytes: number): string
     const size = fs.fstatSync(descriptor).size
     const length = Math.min(size, maxBytes)
     const buffer = Buffer.allocUnsafe(length)
-    fs.readSync(descriptor, buffer, 0, length, fromEnd ? size - length : 0)
-    return buffer.toString('utf8')
+    const bytesRead = fs.readSync(descriptor, buffer, 0, length, fromEnd ? size - length : 0)
+    return buffer.toString('utf8', 0, bytesRead)
   } finally {
     if (descriptor !== undefined) fs.closeSync(descriptor)
   }
@@ -36,6 +47,8 @@ export function stripInjectedPromptContext(text: string): string {
     .replace(/<recommended_plugins\b[^>]*>[\s\S]*?<\/recommended_plugins\s*>/gi, '')
     .replace(/<environment_context\b[^>]*>[\s\S]*?<\/environment_context\s*>/gi, '')
     .replace(/<relay_(?:shared_memory|handoff|checkpoint)\b[^>]*>[\s\S]*?<\/relay_(?:shared_memory|handoff|checkpoint)\s*>/gi, '')
+    .replace(/<relay_recovery>[\s\S]*?<\/relay_recovery>/gi, '')
+    .replace(/<relay_checkpoint_context>[\s\S]*?<\/relay_checkpoint_context>/gi, '')
     .trim()
 }
 
@@ -50,17 +63,72 @@ function rolloutFiles(directory: string): string[] {
   return files
 }
 
+export function readCodexProjectInstructionBlock(sessionId: string, projectPath: string, codexHome = defaultCodexHome) {
+  try {
+    const now = Date.now()
+    let cache = sessionCaches.get(codexHome)
+    if (!cache || now - cache.loadedAt > 60_000) {
+      cache = { loadedAt: now, data: readSessionData(codexHome) }
+      sessionCaches.set(codexHome, cache)
+    }
+    let session = cache.data.get(sessionId)
+    // A new rollout may appear after the history index was read.
+    if (!session) {
+      const file = rolloutFiles(path.join(codexHome, 'sessions')).find(file => file.endsWith(`-${sessionId}.jsonl`))
+      if (!file) return undefined
+      const metadata = readSessionMetadata(file)
+      if (metadata?.sessionId !== sessionId) return undefined
+      session = { cwd: metadata.cwd, file }
+      cache.data.set(sessionId, session)
+    }
+    if (session.cwd !== projectPath) return undefined
+    return codexProjectInstructionBlock(readFileSlice(session.file, false, 2 * 1024 * 1024), projectPath)
+  } catch {
+    return undefined
+  }
+}
+
+export function codexProjectInstructionBlock(prefix: string, projectPath: string) {
+  let turnStarted = false
+  for (const line of prefix.split('\n')) {
+    try {
+      const row = JSON.parse(line)
+      if (row.type === 'turn_context' || (row.type === 'event_msg' && row.payload?.type === 'user_message')) break
+      if (row.type === 'event_msg' && row.payload?.type === 'task_started') {
+        if (turnStarted) break
+        turnStarted = true
+      }
+      if (row.type !== 'response_item' || row.payload?.type !== 'message' || row.payload?.role !== 'user') continue
+      if (!turnStarted) continue
+      // Codex can put environment metadata in a separate part of the same message.
+      const instructions = Array.isArray(row.payload.content) ? row.payload.content[0] : undefined
+      if (instructions?.type !== 'input_text' || typeof instructions.text !== 'string') break
+      const text = instructions.text.trimEnd()
+      const header = `# AGENTS.md instructions for ${projectPath}\n\n<INSTRUCTIONS>\n`
+      if (text.startsWith(header) && text.endsWith('</INSTRUCTIONS>')) {
+        return text.slice(header.length, -'</INSTRUCTIONS>'.length).trim()
+      }
+      break
+    } catch { /* A final line may be partial while Codex writes it. */ }
+  }
+  return undefined
+}
+
+function readSessionMetadata(file: string) {
+  // Read only the first row. Active transcripts can be large or partially written.
+  const firstLine = readFileSlice(file, false, MAX_SESSION_METADATA_BYTES).split('\n', 1)[0]
+  const record = JSON.parse(firstLine) as { type?: string; payload?: { id?: string; session_id?: string; cwd?: string } }
+  const sessionId = record.payload?.id ?? record.payload?.session_id
+  if (record.type === 'session_meta' && record.payload?.cwd && sessionId) return { sessionId, cwd: record.payload.cwd }
+  return undefined
+}
+
 function readSessionData(codexHome: string) {
   const result = new Map<string, { cwd: string; file: string }>()
   for (const file of rolloutFiles(path.join(codexHome, 'sessions'))) {
     try {
-      // Session metadata is the first JSONL row. Read only the prefix instead
-      // of loading potentially very large transcripts just to find that row.
-      const firstLine = readFileSlice(file, false, MAX_SESSION_METADATA_BYTES).split('\n', 1)[0]
-      const record = JSON.parse(firstLine) as { type?: string; payload?: { id?: string; session_id?: string; cwd?: string } }
-      const sessionId = record.payload?.id ?? record.payload?.session_id
-      if (record.type !== 'session_meta' || !record.payload?.cwd || !sessionId) continue
-      result.set(sessionId, { cwd: record.payload.cwd, file })
+      const metadata = readSessionMetadata(file)
+      if (metadata) result.set(metadata.sessionId, { cwd: metadata.cwd, file })
     } catch { /* Ignore partially written or old rollout files. */ }
   }
   return result

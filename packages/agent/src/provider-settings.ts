@@ -4,6 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 
 export type ProviderSettings = {
+  claudeContextWindow?: number
+  claudeAutoCompactPercent?: number
   deepseekApiKey?: string
   localModel?: {
     agent?: 'Codex' | 'Claude'
@@ -16,8 +18,6 @@ export type ProviderSettings = {
   }
   /** Gate git commit approvals on deterministic checks reviewed by the configured custom model. */
   localRegressionEnabled?: boolean
-  /** When true, push/send uses the local model instead of the default model. */
-  pushUseLocalModel?: boolean
   /** HTTP(S) proxy for agent traffic. Background services do not inherit a shell's proxy variables. */
   httpProxy?: string
   /** Ask agents to keep a per-task checkpoint so a switched-in agent knows the progress. Costs tokens. */
@@ -25,10 +25,11 @@ export type ProviderSettings = {
 }
 
 export type ProviderSettingsStatus = {
+  claudeContextWindow: number | null
+  claudeAutoCompactPercent: number | null
   deepseek: { configured: boolean; source: 'relay' | 'environment' | null; keyHint: string | null }
   localModel: { agent: 'Codex' | 'Claude'; configured: boolean; name: string | null; baseUrl: string | null; model: string | null; keyHint: string | null; contextWindow: number | null; autoCompactTokenLimit: number | null }
   localRegressionEnabled: boolean
-  pushUseLocalModel: boolean
   proxy: { url: string | null; systemProxy: string | null }
   checkpointsEnabled: boolean
 }
@@ -65,12 +66,29 @@ export const deepseekModels = [
 export const isDeepSeekModel = (model?: string) => model?.toLowerCase().startsWith('deepseek-') === true
 export const isLocalModel = (model?: string) => model?.startsWith(LOCAL_MODEL_PREFIX) === true
 export const localModelId = (model?: string) => isLocalModel(model) ? model!.slice(LOCAL_MODEL_PREFIX.length) : model
+export function localModelSelectionError(settings: ProviderSettings, agent: 'Codex' | 'Claude', model?: string) {
+  if (!isLocalModel(model)) return undefined
+  const local = settings.localModel
+  if (!local || (local.agent ?? 'Codex') !== agent) return `Configure a custom ${agent} model provider before using this model. The current custom provider belongs to ${local?.agent ?? 'no agent'}.`
+  if (localModelId(model) !== local.model) return 'The selected custom model is no longer configured. Choose an available model and try again.'
+  return undefined
+}
 export const modelProviderId = (model?: string) => isDeepSeekModel(model)
   ? DEEPSEEK_PROVIDER_ID
   : isLocalModel(model) ? LOCAL_MODEL_PROVIDER_ID : 'openai'
 export const modelProviderChanged = (model: string | undefined, threadProvider?: string) => modelProviderId(model) !== (threadProvider ?? 'openai')
 
 export const validContextTokens = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 10000000
+
+export const validCompactPercent = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 100
+
+/** Optional overrides only; unset values preserve the account environment. */
+export function claudeContextEnvironment(settings: ProviderSettings): NodeJS.ProcessEnv {
+  return {
+    ...(validContextTokens(settings.claudeContextWindow) ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(settings.claudeContextWindow) } : {}),
+    ...(validCompactPercent(settings.claudeAutoCompactPercent) ? { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(settings.claudeAutoCompactPercent) } : {}),
+  }
+}
 
 const tomlString = (value: string) => JSON.stringify(value)
 
@@ -121,6 +139,8 @@ export function readProviderSettings(): ProviderSettings {
   try {
     const stored = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as Partial<ProviderSettings>
     return {
+      ...(validContextTokens(stored.claudeContextWindow) ? { claudeContextWindow: stored.claudeContextWindow } : {}),
+      ...(validCompactPercent(stored.claudeAutoCompactPercent) ? { claudeAutoCompactPercent: stored.claudeAutoCompactPercent } : {}),
       ...(typeof stored.deepseekApiKey === 'string' && stored.deepseekApiKey ? { deepseekApiKey: stored.deepseekApiKey } : {}),
       ...(stored.localModel
         && typeof stored.localModel.name === 'string'
@@ -132,7 +152,6 @@ export function readProviderSettings(): ProviderSettings {
       ...(stored.localRegressionEnabled === true ? { localRegressionEnabled: true } : {}),
       ...(typeof stored.httpProxy === 'string' && normalizeProxyUrl(stored.httpProxy) ? { httpProxy: normalizeProxyUrl(stored.httpProxy) } : {}),
       ...(stored.checkpointsEnabled === true ? { checkpointsEnabled: true } : {}),
-      ...(typeof stored.pushUseLocalModel === 'boolean' ? { pushUseLocalModel: true } : {}),
     }
   } catch {
     return {}
@@ -189,6 +208,8 @@ const maskProxy = (url: string) => url.replace(/\/\/([^:@/]+)(?::[^@/]*)?@/, '//
 export function providerSettingsStatus(settings: ProviderSettings): ProviderSettingsStatus {
   const key = effectiveDeepSeekKey(settings)
   return {
+    claudeContextWindow: settings.claudeContextWindow ?? null,
+    claudeAutoCompactPercent: settings.claudeAutoCompactPercent ?? null,
     deepseek: {
       configured: Boolean(key),
       source: settings.deepseekApiKey ? 'relay' : key ? 'environment' : null,
@@ -205,7 +226,6 @@ export function providerSettingsStatus(settings: ProviderSettings): ProviderSett
       keyHint: settings.localModel.apiKey ? `…${settings.localModel.apiKey.slice(-4)}` : null,
     } : { agent: 'Claude', configured: false, name: null, baseUrl: null, model: null, keyHint: null, contextWindow: null, autoCompactTokenLimit: null },
     localRegressionEnabled: settings.localRegressionEnabled === true && Boolean(settings.localModel),
-    pushUseLocalModel: settings.pushUseLocalModel === true,
     proxy: { url: settings.httpProxy ? maskProxy(settings.httpProxy) : null, systemProxy: detectSystemProxy() },
     checkpointsEnabled: settings.checkpointsEnabled === true,
   }

@@ -180,8 +180,15 @@ The incoming agent receives a handoff assembled from what Relay recorded: the
 recent conversation, changed files, commands and failures, and the current
 `git status`. It works even when the previous agent can no longer answer. With
 **Agents keep a progress checkpoint** turned on under Settings → Agent handoff
-(off by default), agents also keep a short progress note that is added to the
-handoff; this costs extra tokens. The task header shows the estimated handoff tokens.
+(off by default), agents keep a short progress note for handoffs. After Codex or
+Claude compacts context, Relay carries that note into the next new user turn.
+The task header shows estimated tokens for these additions.
+
+In the task view, open **Project instructions** to see which files Relay could
+confirm the session loaded. Relay matches Codex's startup record to a rules file
+at the repository root and records project-local paths reported by Claude.
+The panel also shows current file hashes and compares them with the session-start
+snapshot when available. Sessions without matching evidence show **No load evidence yet**.
 
 ## Shared project memory
 

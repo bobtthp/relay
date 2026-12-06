@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  claudeContextEnvironment,
+  validCompactPercent,
   localClaudeEnvironment,
   LOCAL_MODEL_ENV_KEY,
   LOCAL_MODEL_PROVIDER_ID,
@@ -9,12 +11,22 @@ import {
   validContextTokens,
   localModelCatalog,
   localModelId,
+  localModelSelectionError,
   localModelProviderOverrides,
   modelProviderChanged,
   modelProviderId,
   normalizeLocalModelUrl,
   providerSettingsStatus,
 } from './provider-settings.js'
+
+test('rejects custom models for another agent or an obsolete configuration before launching', () => {
+  const settings = { localModel: { agent: 'Claude' as const, name: 'Qwen', model: 'qwen-coder', baseUrl: 'http://localhost:1234' } }
+  assert.match(localModelSelectionError(settings, 'Codex', 'relay-local:qwen-coder')!, /custom Codex model provider/)
+  assert.equal(localModelSelectionError(settings, 'Claude', 'relay-local:qwen-coder'), undefined)
+  assert.equal(localModelSelectionError(settings, 'Codex', 'gpt-6.1-sol'), undefined)
+  assert.match(localModelSelectionError({}, 'Codex', 'relay-local:qwen-coder')!, /Configure/)
+  assert.match(localModelSelectionError(settings, 'Claude', 'relay-local:old-model')!, /no longer configured/)
+})
 
 test('normalizes HTTP and HTTPS custom model endpoints', () => {
   assert.equal(normalizeLocalModelUrl(' http://127.0.0.1:11434/v1/ '), 'http://127.0.0.1:11434/v1')
@@ -83,4 +95,20 @@ test('routes custom models only to the configured runtime and preserves legacy C
   assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, local.model)
   assert.deepEqual(localClaudeEnvironment({ localModel: local }), {})
   assert.equal(localClaudeEnvironment({ localModel: { ...local, agent: 'Claude' } }).ANTHROPIC_AUTH_TOKEN, 'relay-local')
+})
+
+
+test('Claude context overrides are optional, bounded and preserve inherited defaults when cleared', () => {
+  assert.deepEqual(claudeContextEnvironment({}), {})
+  assert.deepEqual(claudeContextEnvironment({ claudeContextWindow: 65536, claudeAutoCompactPercent: 50 }), {
+    CLAUDE_CODE_MAX_CONTEXT_TOKENS: '65536', CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '50',
+  })
+  for (const value of [0, -1, 1.5, 101, '50', null, undefined, NaN, Infinity]) assert.equal(validCompactPercent(value), false)
+  for (const value of [1, 50, 100]) assert.equal(validCompactPercent(value), true)
+  assert.deepEqual(claudeContextEnvironment({ claudeContextWindow: -1, claudeAutoCompactPercent: 101 }), {})
+  const inherited = { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '131072', CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '75' }
+  assert.deepEqual({ ...inherited, ...claudeContextEnvironment({}) }, inherited)
+  assert.equal(providerSettingsStatus({}).claudeContextWindow, null)
+  assert.equal(providerSettingsStatus({}).claudeAutoCompactPercent, null)
+  assert.equal(providerSettingsStatus({ claudeContextWindow: 65536, claudeAutoCompactPercent: 50 }).claudeAutoCompactPercent, 50)
 })

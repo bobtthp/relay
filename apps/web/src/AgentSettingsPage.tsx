@@ -9,9 +9,12 @@ type LocalModelStatus = { agent?: 'Codex' | 'Claude'; configured: boolean; name:
 
 export function AgentSettingsPage({
   accounts, language, onAccountsChanged, onUseAccount, deepseekStatus, deepseekKeyDraft,
-  onDeepseekKeyDraftChange, onSaveDeepseekKey, localModelStatus, onSaveLocalModel, localRegressionEnabled, onLocalRegressionChange, pushUseLocalModel, onPushUseLocalModelChange, providerSaving, checkpointsEnabled,
-  onCheckpointsChange,
+  onDeepseekKeyDraftChange, onSaveDeepseekKey, localModelStatus, onSaveLocalModel, localRegressionEnabled, onLocalRegressionChange, providerSaving, checkpointsEnabled,
+  onCheckpointsChange, claudeContextWindow, claudeAutoCompactPercent, onSaveClaudeContext,
 }: {
+  claudeContextWindow: number | null
+  claudeAutoCompactPercent: number | null
+  onSaveClaudeContext: (change: { claudeContextWindow: number | null; claudeAutoCompactPercent: number | null }) => void
   accounts: AgentAccount[]
   language: 'en' | 'zh'
   onAccountsChanged: (accounts: AgentAccount[]) => void
@@ -24,13 +27,17 @@ export function AgentSettingsPage({
   onSaveLocalModel: (provider: { agent: 'Codex' | 'Claude'; name: string; baseUrl: string; model: string; contextWindow?: number | null; autoCompactTokenLimit?: number | null; apiKey?: string | null } | null) => void
   localRegressionEnabled: boolean
   onLocalRegressionChange: (enabled: boolean) => void
-  pushUseLocalModel: boolean
-  onPushUseLocalModelChange: (enabled: boolean) => void
   providerSaving: boolean
   checkpointsEnabled: boolean
   onCheckpointsChange: (enabled: boolean) => void
 }) {
   const zh = language === 'zh'
+  const [claudeWindowDraft, setClaudeWindowDraft] = useState('')
+  const [claudePercentDraft, setClaudePercentDraft] = useState('')
+  useEffect(() => {
+    setClaudeWindowDraft(claudeContextWindow?.toString() ?? '')
+    setClaudePercentDraft(claudeAutoCompactPercent?.toString() ?? '')
+  }, [claudeContextWindow, claudeAutoCompactPercent])
   const [localAgent, setLocalAgent] = useState<'Codex' | 'Claude'>('Claude')
   const [localName, setLocalName] = useState('Custom model')
   const [localBaseUrl, setLocalBaseUrl] = useState('http://127.0.0.1:11434')
@@ -56,6 +63,14 @@ export function AgentSettingsPage({
     <div className="content-header"><div className="breadcrumbs"><span className="muted">{zh ? '工作区' : 'Workspace'}</span><span>›</span><strong>{zh ? 'Agent 设置' : 'Agent settings'}</strong></div></div>
     <section className="project-hero"><div><span className="eyebrow">LOCAL CONFIGURATION</span><h1>{zh ? 'Agent 设置' : 'Agent settings'}</h1><p className="path">{zh ? '管理本机账号、模型提供方和 Agent 之间的进度交接。' : 'Manage local accounts, model providers, and handoffs between agents.'}</p></div></section>
     <div className="agent-settings-grid">
+      <div className="agent-settings-card"><div className="agent-settings-card-heading"><Bot size={17} /><div><h2>{zh ? 'Claude 上下文管理' : 'Claude context management'}</h2><p>{zh ? '适用于所有 Claude 账号和自定义 Provider，下次发送生效。' : 'Applies to all Claude accounts and custom providers on the next turn.'}</p></div></div>
+        <form className="local-provider-form" onSubmit={event => { event.preventDefault(); onSaveClaudeContext({ claudeContextWindow: claudeWindowDraft ? Number(claudeWindowDraft) : null, claudeAutoCompactPercent: claudePercentDraft ? Number(claudePercentDraft) : null }) }}>
+          <label>{zh ? 'Claude 上下文窗口（token）' : 'Claude context window (tokens)'}<input type="number" min="1" max="10000000" step="1" placeholder="65536" value={claudeWindowDraft} onChange={event => setClaudeWindowDraft(event.target.value)} /></label>
+          <label>{zh ? '提前压缩比例（%）' : 'Auto-compaction percentage (%)'}<input type="number" min="1" max="100" step="1" placeholder="50" value={claudePercentDraft} onChange={event => setClaudePercentDraft(event.target.value)} /></label>
+          <p className="auto-approval-help">{zh ? '均为可选，留空沿用 Claude 或环境配置。Ollama 64K 可填 65536，比例先试 50；越小压缩越早，可能丢失历史细节。此处不会修改 Ollama，请用 ollama ps 确认实际窗口。已有超大会话建议整理进度后新建任务。需要支持这些参数的 Claude Code 版本。' : 'Optional: blank fields inherit Claude or environment settings. For Ollama 64K, try 65536 and 50%; lower percentages compact earlier and may lose history details. This does not configure Ollama: verify its window with ollama ps. Start a new task with a progress summary for oversized sessions. Requires a Claude Code version supporting these options.'}</p>
+          <button className="secondary-btn" type="submit" disabled={providerSaving}>{zh ? '保存 Claude 上下文设置' : 'Save Claude context settings'}</button>
+        </form>
+      </div>
       <div className="agent-settings-card agent-settings-accounts"><div className="agent-settings-card-heading"><Bot size={17} /><div><h2>{zh ? '账号' : 'Accounts'}</h2><p>{zh ? '在项目间共用的 Codex 和 Claude 账号' : 'Codex and Claude accounts shared across projects'}</p></div></div>
         <AgentAccountsPanel embedded accounts={accounts} language={language} onClose={() => {}} onChanged={onAccountsChanged} onUse={onUseAccount} />
       </div>
@@ -81,10 +96,8 @@ export function AgentSettingsPage({
         <div className="local-provider-actions">{localModelStatus.keyHint && <button className="secondary-btn" disabled={providerSaving} onClick={() => onSaveLocalModel({ agent: localAgent, name: localName.trim(), baseUrl: localBaseUrl.trim(), model: localModel.trim(), contextWindow: contextWindow ? Number(contextWindow) : null, autoCompactTokenLimit: autoCompact ? Number(autoCompact) : null, apiKey: null })}>{zh ? '清除 Key' : 'Remove key'}</button>}{localModelStatus.configured && <button className="secondary-btn provider-key-clear" disabled={providerSaving} onClick={() => onSaveLocalModel(null)}>{zh ? '移除 Provider' : 'Remove provider'}</button>}</div>
         <p className="auto-approval-help">{zh ? '支持任意 HTTP 或 HTTPS 地址，但远程服务建议使用 HTTPS，避免 API Key 明文传输。Claude 需要 Anthropic Messages API（填写网关根地址）；Codex 需要 Responses API。' : 'Any HTTP or HTTPS URL is supported, but remote services should use HTTPS so API keys are not sent in cleartext. Claude requires an Anthropic Messages API (enter the gateway root URL); Codex requires a Responses API.'}</p>
         <div className="local-regression-setting"><label className="sound-toggle auto-approval-toggle"><input type="checkbox" checked={localRegressionEnabled} disabled={providerSaving || !localModelStatus.configured} onChange={event => onLocalRegressionChange(event.target.checked)} /><span>{zh ? '提交前委派回归给此 Provider' : 'Delegate pre-commit regression to this provider'}</span></label><p className="auto-approval-help">{zh ? 'Agent 请求 git commit 时，Relay 会以当前本机用户权限运行仓库的 ci-local 入口；没有共用入口时依次运行 check、test、build 和已配置的 UI 安装测试，再由此模型审核结果。只应在你信任的仓库中开启。失败、模型不可用或代码快照变化都会阻止提交。' : 'When an agent requests git commit, Relay runs the repository ci-local entry with your local user permissions; without one it runs check, test, build, and the configured UI install test, then asks this model to review the result. Enable this only for repositories you trust. Failures, an unavailable model, or a changed snapshot block the commit.'}</p></div>
-        <label className="sound-toggle auto-approval-toggle"><input type="checkbox" checked={pushUseLocalModel} disabled={providerSaving || !localModelStatus.configured} onChange={event => onPushUseLocalModelChange(event.target.checked)} /><span>{zh ? 'Push 时使用本地模型' : 'Push with local model'}</span></label>
-        <p className="auto-approval-help">{zh ? '开启后，所有发送的消息都会走已配置的本地模型；关闭则使用默认模型。' : 'When on, all sent messages use the configured local model; otherwise the default model is used.'}</p>
       </div>
-      <div className="agent-settings-card agent-settings-skills"><div className="agent-settings-card-heading"><BookOpen size={17} /><div><h2>{zh ? 'Skills' : 'Skills'}</h2><p>{zh ? '读取本机 ~/.agents/skills 下的 skill 实现，提交时指定使用的 skill。' : 'Read skill implementations from ~/.agents/skills, specify which skills to use on push.'}</p></div></div>
+      <div className="agent-settings-card agent-settings-skills"><div className="agent-settings-card-heading"><BookOpen size={17} /><div><h2>{zh ? 'Skills' : 'Skills'}</h2><p>{zh ? '读取本机 ~/.agents/skills 下可用的 skill 实现。' : 'Browse available skill implementations from ~/.agents/skills.'}</p></div></div>
         {skills.length === 0 ? <p className="provider-status">{zh ? '未找到 skill' : 'No skills found'}</p> : (
           <div className="skills-list">
             {skills.map(skill => (

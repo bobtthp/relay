@@ -44,6 +44,28 @@ export type Project = {
   clean: boolean
 }
 
+export type ProjectInstructionFile = {
+  path: string
+  version: string
+  /** Fingerprint of the trimmed text as it appears inside the Codex instruction block. */
+  contextVersion?: string
+  contextLength?: number
+}
+
+export type LoadedProjectInstruction = { path: string; version?: string }
+
+export type ProjectInstructionSnapshot = {
+  files: ProjectInstructionFile[]
+  incomplete: boolean
+}
+
+export type ProjectInstructionStatus = {
+  current: ProjectInstructionFile[]
+  comparison: 'unchanged' | 'changed' | 'unrecorded' | 'unavailable'
+  sessionStart?: ProjectInstructionFile[]
+  loaded?: { source: 'codex-transcript' | 'claude-hook'; files: LoadedProjectInstruction[] }
+}
+
 export type Task = {
   id: string
   projectId: string
@@ -56,6 +78,9 @@ export type Task = {
   lastActivityAt: string
   remoteSessionId?: string
   remoteSessionAliases?: string[]
+  /** Files on disk when Relay started each native session. */
+  projectInstructionSnapshots?: Record<string, ProjectInstructionSnapshot>
+  loadedClaudeInstructions?: Record<string, string[]>
   model?: string
   /** Estimated extra tokens spent on shared project memory: injected context and memory reads/writes. */
   memoryTokens?: { injected: number; tools: number }
@@ -63,11 +88,13 @@ export type Task = {
   memorySession?: string
   /** Whether the current agent session already received the checkpoint rule. */
   checkpointSession?: boolean
+  /** The latest compaction boundary whose working notes still need to be carried forward. */
+  checkpointAfterCompact?: string
   /**
    * Sessions of the agents this task is not currently using, so switching back
    * resumes them. `lastSequence` is the last event that agent saw.
    */
-  agentSessions?: Record<string, { sessionId?: string; lastSequence: number; memorySession?: string; checkpointSession?: boolean; accountId?: string }>
+  agentSessions?: Record<string, { sessionId?: string; lastSequence: number; memorySession?: string; checkpointSession?: boolean; checkpointAfterCompact?: string; accountId?: string }>
   /** Set by an agent switch; the next turn receives a handoff built from events after `sinceSequence`. */
   handoffPending?: { from: AgentName; sinceSequence: number }
   /** Estimated tokens spent on agent handoffs and checkpoint rules. */
