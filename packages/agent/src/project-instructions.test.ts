@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { readCodexProjectInstructionBlock } from './codex-history.js'
-import { compareProjectInstructions, matchCodexProjectInstruction, projectInstructionPath, readProjectInstructionSnapshot } from './project-instructions.js'
+import { compareProjectInstructions, matchCodexProjectInstruction, projectInstructionPath, readProjectInstructionContent, readProjectInstructionSnapshot } from './project-instructions.js'
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 
@@ -46,6 +46,26 @@ test('follows internal instruction symlinks and marks external files unavailable
   assert.equal(projectInstructionPath(project, path.join(project, 'CLAUDE.md')), 'CLAUDE.md')
   assert.equal(projectInstructionPath(project, 'CLAUDE.local.md'), null)
   assert.equal(projectInstructionPath(project, path.join(base, 'outside.md')), null)
+  assert.deepEqual(readProjectInstructionContent(project, 'CLAUDE.md'), { version: sha('Project rules.'), text: 'Project rules.' })
+  assert.equal(readProjectInstructionContent(project, 'CLAUDE.local.md'), null)
+})
+
+test('previews current instruction text and its hash from the same read', t => {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-rule-content-'))
+  t.after(() => fs.rmSync(project, { recursive: true, force: true }))
+  const rule = path.join(project, 'AGENTS.md')
+  const text = '# 项目规则\r\n\r\n  Preserve whitespace.\r\n'
+  fs.writeFileSync(rule, text)
+  assert.deepEqual(readProjectInstructionContent(project, 'AGENTS.md'), { version: sha(text), text })
+  assert.equal(readProjectInstructionSnapshot(project).files[0].version, sha(text))
+  fs.writeFileSync(rule, '')
+  assert.deepEqual(readProjectInstructionContent(project, 'AGENTS.md'), { version: sha(''), text: '' })
+  fs.truncateSync(rule, 1024 * 1024 + 1)
+  assert.equal(readProjectInstructionContent(project, 'AGENTS.md'), null)
+  fs.writeFileSync(path.join(project, '.env'), 'private fixture')
+  assert.equal(readProjectInstructionContent(project, '.env'), null)
+  assert.equal(readProjectInstructionContent(project, 'docs/../AGENTS.md'), null)
+  assert.equal(readProjectInstructionContent(project, rule), null)
 })
 
 test('checks the original Codex rule against the first turn, including a rollout created after the history scan', t => {

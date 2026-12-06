@@ -356,9 +356,14 @@
 .preview-agent { padding:8px 0; }
 .project-instructions { padding:8px 0; color:#9aa4b4; font-size:11px; }
 .project-instructions summary { cursor:pointer; line-height:1.5; }
-.project-instructions.changed summary { color:#e1ad72; }
-.project-instructions div { display:flex; flex-wrap:wrap; gap:6px 10px; padding:6px 0 0 14px; }
+.project-instructions.changed > summary { color:#e1ad72; }
+.project-instructions > div { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 10px; padding:6px 0 0 14px; }
+.project-instruction-actions .secondary-btn { padding:3px 7px; font-size:inherit; }
 .project-instructions code { overflow-wrap:anywhere; color:#c1c7d1; }
+.project-instruction-preview { max-width:100%; }
+.project-instruction-preview[open] { flex-basis:100%; min-width:0; }
+.project-instruction-preview p { margin:5px 0; }
+.project-instruction-preview pre { max-height: min(45vh, 28rem); overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; margin:5px 0 0; padding:10px 12px; border:1px solid #2b3240; border-radius:6px; background:#171c25; color:#dfe1e8; font-size:12px; line-height:1.6; }
 .preview-agent .task-agent { width:22px; height:22px; font-size:10px; }
 .execution-log-toggle { min-height:28px; padding:5px 8px; }
 .selected-task-delete { width:30px; height:30px; flex:0 0 auto; color:#929bab; }

@@ -1,6 +1,6 @@
 import type { AgentName, AgentService, Task } from './agentService'
 export type { AgentName }
-import type { PendingApproval, ProjectInstructionStatus } from '../../../../packages/protocol/src/types.js'
+import type { PendingApproval, ProjectInstructionContent, ProjectInstructionStatus } from '../../../../packages/protocol/src/types.js'
 import { isFinalAssistantMessage, isStreamingDelta } from './chatTranscript.js'
 import { authenticatedFetch } from './auth'
 
@@ -229,10 +229,22 @@ export async function listTaskHistory(taskId: string, before?: string) {
 }
 
 export async function getTaskProjectInstructions(taskId: string): Promise<ProjectInstructionStatus | null> {
-  const response = await authenticatedFetch(`/api/tasks/${encodeURIComponent(taskId)}/project-instructions`)
+  const response = await authenticatedFetch(`/api/tasks/${encodeURIComponent(taskId)}/project-instructions`, { cache: 'no-store' })
   if (!response.ok) return null
   const status = await response.json() as ProjectInstructionStatus
   return Array.isArray(status?.current) ? status : null
+}
+
+export async function getTaskProjectInstructionContent(taskId: string, path: string, signal: AbortSignal): Promise<ProjectInstructionContent> {
+  const query = new URLSearchParams({ path })
+  const response = await authenticatedFetch(`/api/tasks/${encodeURIComponent(taskId)}/project-instructions/content?${query}`, { signal, cache: 'no-store' })
+  if (!response.ok) throw new Error('Unable to load project instruction file')
+  return await response.json() as ProjectInstructionContent
+}
+
+export async function requestTaskProjectInstructionReload(taskId: string): Promise<void> {
+  const response = await authenticatedFetch(`/api/tasks/${encodeURIComponent(taskId)}/project-instructions/reload`, { method: 'POST' })
+  if (!response.ok) throw await requestError(response, 'Unable to reload project instructions')
 }
 
 export async function getTaskTokenUsage(taskId: string) {

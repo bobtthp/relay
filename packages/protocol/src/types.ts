@@ -52,6 +52,11 @@ export type ProjectInstructionFile = {
   contextLength?: number
 }
 
+export type ProjectInstructionContent = {
+  version: string
+  text: string
+}
+
 export type LoadedProjectInstruction = { path: string; version?: string }
 
 export type ProjectInstructionSnapshot = {
@@ -64,6 +69,8 @@ export type ProjectInstructionStatus = {
   comparison: 'unchanged' | 'changed' | 'unrecorded' | 'unavailable'
   sessionStart?: ProjectInstructionFile[]
   loaded?: { source: 'codex-transcript' | 'claude-hook'; files: LoadedProjectInstruction[] }
+  canReload?: boolean
+  reloadPending?: boolean
 }
 
 export type Task = {
@@ -81,6 +88,9 @@ export type Task = {
   /** Files on disk when Relay started each native session. */
   projectInstructionSnapshots?: Record<string, ProjectInstructionSnapshot>
   loadedClaudeInstructions?: Record<string, string[]>
+  projectInstructionReloadPending?: boolean
+  /** Keep the original transcript available after a rules reload opens a fresh session. */
+  projectInstructionHistorySource?: { agent: AgentName; accountId?: string; sessionId: string }
   model?: string
   /** Estimated extra tokens spent on shared project memory: injected context and memory reads/writes. */
   memoryTokens?: { injected: number; tools: number }

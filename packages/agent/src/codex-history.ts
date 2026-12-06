@@ -88,6 +88,12 @@ export function readCodexProjectInstructionBlock(sessionId: string, projectPath:
   }
 }
 
+const instructionHeader = (projectPath?: string) => `# AGENTS.md instructions${projectPath ? ` for ${projectPath}` : ''}\n\n<INSTRUCTIONS>\n`
+
+export function isCodexProjectInstructionMessage(text: string, projectPath: string) {
+  return text.startsWith(instructionHeader(projectPath)) || text.startsWith(instructionHeader())
+}
+
 export function codexProjectInstructionBlock(prefix: string, projectPath: string) {
   let turnStarted = false
   for (const line of prefix.split('\n')) {
@@ -104,7 +110,7 @@ export function codexProjectInstructionBlock(prefix: string, projectPath: string
       const instructions = Array.isArray(row.payload.content) ? row.payload.content[0] : undefined
       if (instructions?.type !== 'input_text' || typeof instructions.text !== 'string') break
       const text = instructions.text.trimEnd()
-      const header = `# AGENTS.md instructions for ${projectPath}\n\n<INSTRUCTIONS>\n`
+      const header = instructionHeader(projectPath)
       if (text.startsWith(header) && text.endsWith('</INSTRUCTIONS>')) {
         return text.slice(header.length, -'</INSTRUCTIONS>'.length).trim()
       }

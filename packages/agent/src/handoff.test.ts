@@ -39,6 +39,13 @@ test('builds a handoff from recorded facts without the previous agent', () => {
   assert.match(text, /\?\? notes\.txt/, 'includes the working tree status')
 })
 
+test('hands off recent work when reopening Claude to reload project instructions', () => {
+  const text = handoff.buildHandoff({ from: 'Claude', to: 'Claude', projectPath, taskId: 'task-1', events, instructionsReload: true })
+  assert.match(text, /after reloading project instructions/)
+  assert.match(text, /- User: Create notes\.txt with step1/)
+  assert.doesNotMatch(text, /switching from Claude/)
+})
+
 test('includes the checkpoint and stays bounded', () => {
   fs.mkdirSync(handoff.checkpointDirectory(projectPath), { recursive: true })
   fs.writeFileSync(handoff.checkpointPath(projectPath, 'task-1'), 'Goal: notes file\nNext: run tests')

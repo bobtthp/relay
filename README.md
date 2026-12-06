@@ -187,8 +187,12 @@ The task header shows estimated tokens for these additions.
 In the task view, open **Project instructions** to see which files Relay could
 confirm the session loaded. Relay matches Codex's startup record to a rules file
 at the repository root and records project-local paths reported by Claude.
-The panel also shows current file hashes and compares them with the session-start
-snapshot when available. Sessions without matching evidence show **No load evidence yet**.
+Expand a file under **Current repository versions** to read the Markdown source
+on disk. The panel compares current file hashes with the session-start snapshot
+when available. Sessions without matching evidence show **No load evidence yet**.
+Use **Refresh files** to reread the files on disk. On an idle task, choose
+**Reload Agent rules** to continue in a fresh agent session on the next message
+while keeping the task's conversation in Relay.
 
 ## Shared project memory
 

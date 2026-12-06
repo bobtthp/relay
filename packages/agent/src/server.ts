@@ -14,14 +14,14 @@ import { CodexAppServer, type RpcId, type RpcMessage } from './codex-app-server.
 import { ClaudeRunner, ClaudeUnavailableError, type ClaudeToolRequest } from './claude-runner.js'
 import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk'
 import { loadProjectCache, saveProjectCache, type DeletedTask } from './project-cache.js'
-import { discoverCodexTasks, readCodexProjectInstructionBlock, readCodexSessionHistory, readCodexSessionHistoryPage, readCodexSessionTokenUsage, refreshCodexSessionCache, sessionForTaskHistory, stripInjectedPromptContext } from './codex-history.js'
+import { discoverCodexTasks, isCodexProjectInstructionMessage, readCodexProjectInstructionBlock, readCodexSessionHistory, readCodexSessionHistoryPage, readCodexSessionTokenUsage, refreshCodexSessionCache, sessionForTaskHistory, stripInjectedPromptContext } from './codex-history.js'
 import { listDirectories, removeSavedProject, saveSelectedProject, validateProjectPath } from './local-project.js'
 import { readApprovalSettings, writeApprovalSettings } from './approval-settings.js'
 import { buildHandoff, buildRecoveryContext, checkpointContinuation, checkpointDirectory, checkpointRule } from './handoff.js'
 import { MemoryConflictError, MemoryWatcher, applyConsolidation, consolidationInstructions, consolidationPrompt, discardConsolidation, memoryStats, parseConsolidationPlan, readConsolidation, storeConsolidationProposal, claudeMemoryPromptAppend, codexMemoryInstructions, deleteMemoryEntry, estimateTokens, memoryPrimer, importClaudeMemories, listMemoryEntries, memoryDirectory, previewClaudeImport, readMemoryAudit, readMemoryIndex, readMemorySettings, rollbackClaudeImport, setMemoryEnabled, touchesMemory, writeMemoryEntry } from './project-memory.js'
 import { claudeContextEnvironment, validCompactPercent, localClaudeEnvironment, localModelContextOverrides, validContextTokens, DEEPSEEK_ENV_KEY, DEEPSEEK_PROVIDER_ID, LOCAL_MODEL_ENV_KEY, LOCAL_MODEL_PROVIDER_ID, deepseekModels, deepseekProviderOverrides, effectiveDeepSeekKey, isDeepSeekModel, isLocalModel, localModelCatalog, localModelSelectionError, localModelId, localModelProviderOverrides, modelProviderChanged, modelProviderId, normalizeLocalModelUrl, normalizeProxyUrl, providerSettingsStatus, proxyEnvironment, readProviderSettings, writeProviderSettings } from './provider-settings.js'
 import { deleteProjectImage, listProjectImages, projectImagePath, saveProjectImage } from './project-images.js'
-import { compareProjectInstructions, matchCodexProjectInstruction, projectInstructionPath, readProjectInstructionSnapshot } from './project-instructions.js'
+import { compareProjectInstructions, matchCodexProjectInstruction, projectInstructionPath, readProjectInstructionContent, readProjectInstructionSnapshot } from './project-instructions.js'
 import { createProjectImageShare, deleteProjectImageShare, projectIdForImageShare, projectImageShare } from './project-image-shares.js'
 import { agentAccount, agentAccountEnvironment, agentAccountLoginCommand, createAgentAccount, deleteAgentAccount, listAgentAccounts } from './agent-accounts.js'
 import { discoverRegressionSteps, isGitCommitCommand, parseRegressionVerdict, projectSnapshot, regressionReviewPrompt, runRegressionStep, type RegressionStepResult } from './local-regression.js'
@@ -189,6 +189,7 @@ const memorySandboxPolicy = (resumed: Record<string, unknown>, projectPath: stri
   return missing.length ? { ...sandbox, writableRoots: [...roots, ...missing] } : undefined
 }
 const checkpointContinuations = new Map<string, string>()
+const projectInstructionReloads = new Map<string, symbol>()
 
 const recordCheckpointCompaction = (task: typeof tasks[number]) => {
   if (!providerSettings.checkpointsEnabled) return
@@ -207,17 +208,17 @@ const finishCheckpointContinuation = (task: typeof tasks[number], completed: boo
 }
 
 /** Adds session-scoped Relay notes to a new user turn. */
-const prepareAgentPrompt = (task: typeof tasks[number], projectPath: string, message: string, currentEventId?: string) => {
+const prepareAgentPrompt = (task: typeof tasks[number], projectPath: string, message: string, currentEventId?: string, instructionsReload = false) => {
   let prefix = ''
   if (task.checkpointAfterCompact) {
     checkpointContinuations.set(task.id, task.checkpointAfterCompact)
     // The handoff already includes this task's checkpoint after an agent switch.
-    if (providerSettings.checkpointsEnabled && !task.handoffPending) prefix += checkpointContinuation(projectPath, task.id)
+    if (providerSettings.checkpointsEnabled && !task.handoffPending && !instructionsReload) prefix += checkpointContinuation(projectPath, task.id)
   }
-  if (task.handoffPending) {
-    const since = task.handoffPending.sinceSequence
+  if (task.handoffPending || instructionsReload) {
+    const since = instructionsReload ? 0 : task.handoffPending?.sinceSequence ?? 0
     const taskEvents = events.filter(event => event.taskId === task.id && event.sequence > since && event.id !== currentEventId).sort((a, b) => a.sequence - b.sequence)
-    prefix += buildHandoff({ from: task.handoffPending.from, to: task.agent, projectPath, taskId: task.id, events: taskEvents })
+    prefix += buildHandoff({ from: task.handoffPending?.from ?? task.agent, to: task.agent, projectPath, taskId: task.id, events: taskEvents, instructionsReload })
     task.handoffPending = undefined
   }
   if (providerSettings.checkpointsEnabled && !task.checkpointSession) {
@@ -237,6 +238,7 @@ const withMemoryPrimer = (task: typeof tasks[number], projectPath: string, promp
   return primer + prompt
 }
 const projectPathOf = (task: typeof tasks[number]) => projects.find(project => project.id === task.projectId)?.path
+const taskHasActiveTurn = (task: typeof tasks[number]) => task.status === 'running' || task.status === 'waiting_for_approval' || activeCodexTasks.has(task.id)
 let approvalSettings = readApprovalSettings()
 const automaticApprovalKinds = new Set<PendingApproval['kind']>(['command', 'file_change', 'permissions'])
 type PendingApprovalRequest = {
@@ -402,6 +404,13 @@ const assignRemoteSession = (task: typeof tasks[number], sessionId: string, inst
       (task.remoteSessionAliases ?? []).some(alias => duplicate.remoteSessionId === alias || duplicate.id === `codex-${alias}`)
     )) tasks.splice(index, 1)
   }
+}
+
+const finishProjectInstructionReload = (task: typeof tasks[number]) => {
+  task.projectInstructionHistorySource ??= sessionForTaskHistory(task)
+  const previousSession = task.remoteSessionId
+  if (previousSession) task.remoteSessionAliases = [...new Set([...(task.remoteSessionAliases ?? []), previousSession])]
+  task.projectInstructionReloadPending = undefined
 }
 
 const appendEvent = (event: SessionEvent) => {
@@ -573,12 +582,13 @@ const taskTranscript = (task: typeof tasks[number]) => {
   return undefined
 }
 
-const restoreCodexTurn = async (task: typeof tasks[number], projectPath: string, prompt: string, currentEvent: SessionEvent) => {
+const restoreCodexTurn = async (task: typeof tasks[number], projectPath: string, prompt: string, currentEvent: SessionEvent, reloadToken?: symbol) => {
   const codex = codexForTask(task)
   const previousThreadId = task.remoteSessionId
   if (!previousThreadId) throw new Error('This task has no Codex session to restore')
   const transcript = taskTranscript(task)
-  const history = transcript?.history ?? []
+  const history = (transcript?.history ?? []).filter(message =>
+    !reloadToken || message.role !== 'user' || !isCodexProjectInstructionMessage(message.text, projectPath))
   const transcriptThreadId = transcript?.sessionId ?? previousThreadId
   let remainingCharacters = 120_000
   const selectedHistory: typeof history = []
@@ -593,8 +603,11 @@ const restoreCodexTurn = async (task: typeof tasks[number], projectPath: string,
   const recovery = buildRecoveryContext(projectPath, priorEvents, !selectedHistory.some(message => message.role === 'user'))
   const instructionSnapshot = readProjectInstructionSnapshot(projectPath)
   const restoredThreadId = await codex.startThread(projectPath, codexThreadOptions({ model: task.model }, projectPath, task))
-  rememberModelProvider(task)
+  if (reloadToken && projectInstructionReloads.get(task.id) !== reloadToken) return
   if (items.length) await codex.injectItems(restoredThreadId, items)
+  if (reloadToken && projectInstructionReloads.get(task.id) !== reloadToken) return
+  if (reloadToken) finishProjectInstructionReload(task)
+  rememberModelProvider(task)
   task.remoteSessionAliases = [...new Set([...(task.remoteSessionAliases ?? []), previousThreadId, transcriptThreadId])]
   assignRemoteSession(task, restoredThreadId, instructionSnapshot)
   task.activeTurnId = undefined
@@ -606,9 +619,12 @@ const restoreCodexTurn = async (task: typeof tasks[number], projectPath: string,
     id: `event-${randomUUID()}`,
     taskId: task.id,
     type: 'assistant_message',
-    payload: { text: transcript
-      ? `Relay reopened the task in a new Codex thread with recent conversation text and available recovery records. Check tool state and attachments separately. Original thread: ${previousThreadId}.`
-      : `Relay reopened the task in a new Codex thread with the current message and any available recovery records. Original thread: ${previousThreadId}.`, logType: 'warning' },
+    payload: { text: reloadToken
+      ? 'Relay started a new Codex session to reload project instructions.'
+      : transcript
+        ? `Relay reopened the task in a new Codex thread with recent conversation text and available recovery records. Check tool state and attachments separately. Original thread: ${previousThreadId}.`
+        : `Relay reopened the task in a new Codex thread with the current message and any available recovery records. Original thread: ${previousThreadId}.`,
+      logType: reloadToken ? 'status' : 'warning' },
     sequence: 0,
     createdAt: new Date().toISOString(),
   })
@@ -986,7 +1002,8 @@ const describeClaudeTool = (toolName: string, input: Record<string, unknown>, co
 // The latest Claude run per task. A run that was interrupted can report its end
 // after the next one started; that stale report must not touch the task.
 const currentClaudeRuns = new Map<string, symbol>()
-const startClaudeTurn = (task: typeof tasks[number], prompt: string, projectPath: string, { primer = true } = {}) => {
+const startClaudeTurn = (task: typeof tasks[number], prompt: string, projectPath: string, options: { primer?: boolean; reloadToken?: symbol } = {}) => {
+  const { primer = true, reloadToken } = options
   const claude = claudeForTask(task)
   const runToken = Symbol(task.id)
   currentClaudeRuns.set(task.id, runToken)
@@ -994,15 +1011,24 @@ const startClaudeTurn = (task: typeof tasks[number], prompt: string, projectPath
   const tools = new Map<string, { name: string; input: Record<string, unknown> }>()
   const memory = readMemorySettings(projectPath).enabled ? { directory: memoryDirectory(projectPath), promptAppend: claudeMemoryPromptAppend } : undefined
   const writableDirectories = providerSettings.checkpointsEnabled ? [checkpointDirectory(projectPath)] : []
-  if (memory && !task.remoteSessionId) {
+  const resume = reloadToken ? undefined : task.remoteSessionId
+  if (memory && !resume) {
     addMemoryTokens(task, 'injected', `${claudeMemoryPromptAppend}\n${readMemoryIndex(projectPath)}`)
     task.memorySession = memory.directory
   }
-  const turnPrompt = task.remoteSessionId && primer ? withMemoryPrimer(task, projectPath, prompt) : prompt
-  const instructionSnapshot = task.remoteSessionId ? undefined : readProjectInstructionSnapshot(projectPath)
-  claude.start(task.id, turnPrompt, { cwd: projectPath, resume: task.remoteSessionId, model: turnModelForTask(task), effort: task.reasoningEffort, memory, writableDirectories }, {
+  const turnPrompt = resume && primer ? withMemoryPrimer(task, projectPath, prompt) : prompt
+  const instructionSnapshot = resume ? undefined : readProjectInstructionSnapshot(projectPath)
+  claude.start(task.id, turnPrompt, {
+    cwd: projectPath, resume, model: turnModelForTask(task), effort: task.reasoningEffort, memory, writableDirectories,
+    canStart: reloadToken ? () => projectInstructionReloads.get(task.id) === reloadToken : undefined,
+  }, {
     onSessionId: sessionId => {
-      if (task.remoteSessionId === sessionId) return
+      if (currentClaudeRuns.get(task.id) !== runToken || task.remoteSessionId === sessionId) return
+      if (reloadToken) {
+        if (projectInstructionReloads.get(task.id) !== reloadToken) return
+        finishProjectInstructionReload(task)
+        projectInstructionReloads.delete(task.id)
+      }
       assignRemoteSession(task, sessionId, instructionSnapshot)
       persist(task.projectId)
       broadcast({ type: 'task_session_started', taskId: task.id, sessionId })
@@ -1067,6 +1093,7 @@ const startClaudeTurn = (task: typeof tasks[number], prompt: string, projectPath
     onFinished: (status, error) => {
       if (currentClaudeRuns.get(task.id) !== runToken) return
       currentClaudeRuns.delete(task.id)
+      if (reloadToken && projectInstructionReloads.get(task.id) === reloadToken) projectInstructionReloads.delete(task.id)
       if (status === 'failed') { forgetTaskApprovals(task); failTask(task, new Error(error ?? 'Claude turn failed')); return }
       finishCheckpointContinuation(task, status === 'completed')
       const now = new Date()
@@ -1089,7 +1116,13 @@ const startClaudeTurn = (task: typeof tasks[number], prompt: string, projectPath
       broadcastTaskStatus(task)
     },
     requestPermission: request => requestClaudePermission(task, projectPath, request),
-  }).catch(error => failTask(task, error))
+  }).catch(error => {
+    if (reloadToken && projectInstructionReloads.get(task.id) === reloadToken) projectInstructionReloads.delete(task.id)
+    if (currentClaudeRuns.get(task.id) === runToken) {
+      currentClaudeRuns.delete(task.id)
+      failTask(task, error)
+    }
+  })
 }
 
 const startAgentTask = (task: typeof tasks[number], prompt: string, projectPath: string) => task.agent === 'Claude'
@@ -1903,6 +1936,8 @@ app.get('/api/tasks/:taskId/project-instructions', (request, response) => {
   const start = sessionId && snapshots && Object.hasOwn(snapshots, sessionId) ? snapshots[sessionId] : undefined
   const current = readProjectInstructionSnapshot(projectPath)
   const status = compareProjectInstructions(current, start)
+  status.canReload = Boolean(task.remoteSessionId)
+  status.reloadPending = task.projectInstructionReloadPending === true
   if (session?.agent === 'Codex') {
     const block = readCodexProjectInstructionBlock(session.sessionId, projectPath, codexHomeForTask(session))
     const loaded = block && matchCodexProjectInstruction(block, start, current)
@@ -1916,13 +1951,40 @@ app.get('/api/tasks/:taskId/project-instructions', (request, response) => {
   return response.json(status)
 })
 
+app.get('/api/tasks/:taskId/project-instructions/content', (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  const task = tasks.find(item => item.id === request.params.taskId)
+  if (!task) return response.status(404).json({ error: 'Task not found' })
+  const projectPath = projectPathOf(task)
+  if (!projectPath) return response.status(404).json({ error: 'Project not found' })
+  const name = request.query.path
+  if (typeof name !== 'string') return response.status(400).json({ error: 'Provide an instruction file path' })
+  const content = readProjectInstructionContent(projectPath, name)
+  if (!content) return response.status(404).json({ error: 'Project instruction file is unavailable' })
+  return response.json(content)
+})
+
+app.post('/api/tasks/:taskId/project-instructions/reload', (request, response) => {
+  const task = tasks.find(item => item.id === request.params.taskId)
+  if (!task) return response.status(404).json({ error: 'Task not found' })
+  if (!task.remoteSessionId || taskHasActiveTurn(task)) {
+    return response.status(409).json({ error: 'An idle agent session is required to reload project instructions' })
+  }
+  if (!task.projectInstructionReloadPending) {
+    task.projectInstructionReloadPending = true
+    try { persist(task.projectId) }
+    catch (error) { task.projectInstructionReloadPending = undefined; throw error }
+  }
+  return response.status(202).json({ reloadPending: true })
+})
+
 app.get('/api/tasks/:taskId/history', async (request, response) => {
   const task = tasks.find(item => item.id === request.params.taskId)
   if (!task) return response.status(404).json({ error: 'Task not found' })
-  const session = sessionForTaskHistory(task)
+  const session = task.projectInstructionHistorySource ?? sessionForTaskHistory(task)
   if (!session) return response.json({ thread: null })
   const { agent, accountId, sessionId } = session
-  const historyTask = task.remoteSessionId ? task : { accountId }
+  const historyTask = sessionId === task.remoteSessionId ? task : { accountId }
   const cursorValue = typeof request.query.before === 'string' ? request.query.before : undefined
   if (agent === 'Claude') {
     const projectPath = projects.find(project => project.id === task.projectId)?.path ?? process.cwd()
@@ -2002,12 +2064,13 @@ app.patch('/api/tasks/:taskId/agent', async (request, response) => {
   const requestedAccountId = typeof request.body?.accountId === 'string' ? request.body.accountId : undefined
   const nextAccount = agentAccount(requestedAccountId, agent)
   if (!nextAccount) return response.status(400).json({ error: `${agent} account not found` })
-  if (task.status === 'running' || task.status === 'waiting_for_approval' || activeCodexTasks.has(task.id)) return response.status(409).json({ error: 'Interrupt or finish the current turn before switching agents' })
+  if (taskHasActiveTurn(task)) return response.status(409).json({ error: 'Interrupt or finish the current turn before switching agents' })
   const model = typeof request.body?.model === 'string' ? request.body.model.trim() : undefined
   const reasoningEffort = typeof request.body?.reasoningEffort === 'string' ? request.body.reasoningEffort.trim() : undefined
   if (agent === task.agent && nextAccount.id === (accountForTask(task)?.id)) return response.json(task)
   if (agent === 'Claude') {
     try { await claudeForAccount(nextAccount.id, isLocalModel(model)).ensureReady() } catch (error) { return claudeUnavailableResponse(response, error) }
+    if (taskHasActiveTurn(task)) return response.status(409).json({ error: 'Interrupt or finish the current turn before switching agents' })
   }
   const lastSequence = eventSequences.get(task.id) ?? 0
   const sessions = { ...(task.agentSessions ?? {}) }
@@ -2024,6 +2087,7 @@ app.patch('/api/tasks/:taskId/agent', async (request, response) => {
   task.accountId = nextAccount.id
   task.agentSessions = sessions
   task.remoteSessionId = incoming?.sessionId
+  task.projectInstructionReloadPending = undefined
   task.memorySession = incoming?.memorySession
   task.checkpointSession = incoming?.checkpointSession
   task.checkpointAfterCompact = incoming?.checkpointAfterCompact
@@ -2076,6 +2140,9 @@ app.post('/api/tasks/:taskId/messages', async (request, response) => {
   if (task.agent === 'Claude' && !claudeForTask(task).isActive(task.id)) {
     try { await claudeForTask({ ...task, model: model || task.model }).ensureReady() } catch (error) { return claudeUnavailableResponse(response, error) }
   }
+  if (projectInstructionReloads.has(task.id) || (task.projectInstructionReloadPending && taskHasActiveTurn(task))) {
+    return response.status(409).json({ error: 'Wait for the agent to be ready before reloading project instructions' })
+  }
 
   const event: SessionEvent = { id: `event-${randomUUID()}`, taskId: task.id, type: 'user_message', payload: { text: message }, sequence: 0, createdAt: new Date().toISOString() }
   if (model && model !== task.model && task.agent === 'Claude') claudeForTask(task).release(task.id)
@@ -2089,7 +2156,24 @@ app.post('/api/tasks/:taskId/messages', async (request, response) => {
     persist(task.projectId)
     broadcastTaskStatus(task)
   }
-  if (task.agent === 'Claude') {
+  if (task.projectInstructionReloadPending) {
+    const projectPath = projectPathOf(task) ?? process.cwd()
+    const reloadToken = Symbol(task.id)
+    projectInstructionReloads.set(task.id, reloadToken)
+    task.checkpointSession = undefined
+    if (task.agent === 'Claude') {
+      claudeForTask(task).release(task.id)
+      startClaudeTurn(task, prepareAgentPrompt(task, projectPath, message, event.id, true), projectPath, { reloadToken })
+    } else {
+      activeCodexTasks.add(task.id)
+      const prompt = prepareAgentPrompt(task, projectPath, message, event.id)
+      void restoreCodexTurn(task, projectPath, prompt, event, reloadToken).catch(error => {
+        if (projectInstructionReloads.get(task.id) === reloadToken) failTask(task, error)
+      }).finally(() => {
+        if (projectInstructionReloads.get(task.id) === reloadToken) projectInstructionReloads.delete(task.id)
+      })
+    }
+  } else if (task.agent === 'Claude') {
     const projectPath = projects.find(project => project.id === task.projectId)?.path ?? process.cwd()
     // A message sent mid-turn joins the running Claude process as the next prompt.
     if (!claudeForTask(task).push(task.id, message)) startClaudeTurn(task, prepareAgentPrompt(task, projectPath, message, event.id), projectPath)
@@ -2122,6 +2206,7 @@ app.post('/api/tasks/:taskId/compact', async (request, response) => {
   if (!task.remoteSessionId) return response.status(409).json({ error: 'This task has no conversation to compact yet' })
   if (task.agent === 'Claude') {
     try { await claudeForTask(task).ensureReady() } catch (error) { return claudeUnavailableResponse(response, error) }
+    if (taskHasActiveTurn(task)) return response.status(409).json({ error: 'Wait for the current turn to finish before compacting' })
   }
   const projectPath = projectPathOf(task) ?? process.cwd()
   const now = new Date()
@@ -2164,7 +2249,8 @@ app.post('/api/tasks/:taskId/interrupt', (request, response) => {
   if (!task) return response.status(404).json({ error: 'Task not found' })
   const taskClaude = task.agent === 'Claude' ? claudeForTask(task) : undefined
   const claudeTurn = taskClaude?.isActive(task.id) === true
-  if (!claudeTurn && (!task.remoteSessionId || !task.activeTurnId)) return response.status(409).json({ error: 'Task has no active turn' })
+  const startingReload = task.projectInstructionReloadPending && projectInstructionReloads.has(task.id)
+  if (!claudeTurn && !startingReload && (!task.remoteSessionId || !task.activeTurnId)) return response.status(409).json({ error: 'Task has no active turn' })
   for (const approval of task.pendingApprovals ?? []) {
     const pending = pendingApprovalRequests.get(approval.id)
     if (!pending) continue
@@ -2176,6 +2262,11 @@ app.post('/api/tasks/:taskId/interrupt', (request, response) => {
     pendingApprovalRequests.delete(approval.id)
   }
   task.pendingApprovals = []
+  projectInstructionReloads.delete(task.id)
+  if (taskClaude && !claudeTurn) {
+    currentClaudeRuns.delete(task.id)
+    taskClaude.release(task.id)
+  }
   pauseTaskTimer(task)
   finishCheckpointContinuation(task, false)
   if (claudeTurn) void taskClaude!.interrupt(task.id).catch(error => failTask(task, error))

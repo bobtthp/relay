@@ -1,6 +1,7 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:net'
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
@@ -11,6 +12,10 @@ let tempDir = ''
 let backend: ChildProcess | undefined
 let frontend: ChildProcess | undefined
 let serviceEnv: NodeJS.ProcessEnv
+const ruleTaskId = 'project-instruction-api-fixture'
+const previousRuleSession = 'pre-reload-session'
+const ruleSource = '# Project rules\r\n\r\n  Run the tests.\r\n'
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 
 async function unusedPort() {
   const server = createServer()
@@ -35,6 +40,19 @@ async function waitForService(url: string, child: ChildProcess) {
   throw new Error(`Service did not become ready: ${url}`)
 }
 
+async function seedInstructionTask(dataDirectory: string, project: string) {
+  await mkdir(project)
+  execFileSync('git', ['init', '--quiet'], { cwd: project })
+  await writeFile(path.join(project, 'AGENTS.md'), ruleSource)
+  const projectCache = path.join(dataDirectory, 'projects', sha256(project))
+  await mkdir(projectCache, { recursive: true })
+  await writeFile(path.join(dataDirectory, 'selected-project.json'), JSON.stringify({ selectedPath: project }))
+  await writeFile(path.join(projectCache, 'state.json'), JSON.stringify({
+    tasks: [{ id: ruleTaskId, title: 'Read rules', agent: 'Codex', status: 'completed', remoteSessionId: previousRuleSession, lastActivityAt: new Date(0).toISOString() }],
+    events: [],
+  }))
+}
+
 test.beforeAll(async () => {
   tempDir = await mkdtemp(path.join(os.tmpdir(), 'relay-codex-install-ui-'))
   const installPrefix = path.join(tempDir, 'npm-global')
@@ -46,12 +64,14 @@ test.beforeAll(async () => {
   await mkdir(runtimeBin, { recursive: true })
   await symlink(process.execPath, path.join(runtimeBin, 'node'))
   await symlink(execFileSync('which', ['npm'], { encoding: 'utf8' }).trim(), path.join(runtimeBin, 'npm'))
+  const dataDirectory = path.join(tempDir, 'relay-data')
+  await seedInstructionTask(dataDirectory, path.join(tempDir, 'rules-fixture'))
   serviceEnv = {
     ...process.env,
     PORT: String(backendPort),
     RELAY_HOST: '127.0.0.1',
     RELAY_AGENT_URL: backendUrl,
-    RELAY_DATA_DIR: path.join(tempDir, 'relay-data'),
+    RELAY_DATA_DIR: dataDirectory,
     npm_config_prefix: installPrefix,
     PATH: `${path.join(installPrefix, 'bin')}:${runtimeBin}:/usr/bin:/bin:/usr/sbin:/sbin`,
   }
@@ -152,22 +172,140 @@ async function mockNonEnvironmentApi(page: Page) {
   })
 }
 
-test('project instructions show the loaded file and the current revision', async ({ page }) => {
+test('project instructions show the loaded revision and preview current files on demand', async ({ page }) => {
   await mockNonEnvironmentApi(page)
+  let reloadPending = false
+  let version = 'bbbbbbbb'
+  await page.route('**/api/tasks/task-ci/project-instructions/reload', route => {
+    expect(route.request().method()).toBe('POST')
+    reloadPending = true
+    return route.fulfill({ status: 202, json: { reloadPending } })
+  })
   await page.route('**/api/tasks/task-ci/project-instructions', route => route.fulfill({ json: {
-    current: [{ path: 'AGENTS.md', version: 'bbbbbbbb' }],
+    current: [{ path: 'AGENTS.md', version }],
     sessionStart: [{ path: 'AGENTS.md', version: 'aaaaaaaa' }],
     comparison: 'changed',
     loaded: { source: 'codex-transcript', files: [{ path: 'AGENTS.md', version: 'aaaaaaaa' }] },
+    canReload: true,
+    reloadPending,
   } }))
+  let previewRequests = 0
+  const ruleText = '# Current rules\n\n<img src=x onerror="alert(1)">\n'
+  await page.route('**/api/tasks/task-ci/project-instructions/content?*', route => {
+    previewRequests++
+    expect(new URL(route.request().url()).searchParams.get('path')).toBe('AGENTS.md')
+    return route.fulfill({ json: { version: 'cccccccc', text: ruleText } })
+  })
   await page.goto(appUrl)
   const panel = page.locator('details.project-instructions')
-  await expect(panel.locator('summary')).toContainText('1 confirmed loaded')
-  await expect(panel.locator('summary')).toContainText('Changed since session start')
-  await panel.locator('summary').click()
+  const summary = panel.locator(':scope > summary')
+  await expect(summary).toContainText('1 confirmed loaded')
+  await expect(summary).toContainText('Changed since session start')
+  await summary.click()
   await expect(panel.getByText('Codex session startup record')).toBeVisible()
   await expect(panel.getByText('AGENTS.md · bbbbbbbb')).toBeVisible()
   await expect(panel.getByText('AGENTS.md · aaaaaaaa').first()).toBeVisible()
+  expect(previewRequests).toBe(0)
+  await panel.getByText('AGENTS.md · bbbbbbbb').click()
+  const preview = panel.locator('pre')
+  await expect(preview).toHaveText(ruleText)
+  await expect(preview.locator('img')).toHaveCount(0)
+  await expect(panel.getByText('AGENTS.md · cccccccc')).toBeVisible()
+  await expect(panel.getByText('AGENTS.md · aaaaaaaa').first()).toBeVisible()
+  await panel.getByText('AGENTS.md · cccccccc').click()
+  await expect(preview).toHaveCount(0)
+  await panel.getByText('AGENTS.md · bbbbbbbb').click()
+  await expect(preview).toHaveText(ruleText)
+  expect(previewRequests).toBe(2)
+  version = 'cccccccc'
+  await panel.getByRole('button', { name: 'Refresh files' }).click()
+  await expect.poll(() => previewRequests).toBe(3)
+  await panel.getByRole('button', { name: 'Reload Agent rules' }).click()
+  await expect(panel.getByText('The next message will load rules in a new session')).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Reload Agent rules' })).toBeDisabled()
+})
+
+test('project instruction content endpoint serves only recognized files for a task', async ({ request }) => {
+  const endpoint = `${backendUrl}/api/tasks/${ruleTaskId}/project-instructions`
+  const status = await request.get(endpoint)
+  expect(status.status()).toBe(200)
+  const version = sha256(ruleSource)
+  expect(await status.json()).toMatchObject({ current: [{ path: 'AGENTS.md', version }] })
+  const response = await request.get(`${endpoint}/content`, { params: { path: 'AGENTS.md' } })
+  expect(response.status()).toBe(200)
+  expect(response.headers()['cache-control']).toBe('no-store')
+  expect(await response.json()).toEqual({ version, text: ruleSource })
+  expect((await request.get(`${endpoint}/content`, { params: { path: './AGENTS.md' } })).status()).toBe(404)
+  expect((await request.get(`${endpoint}/content`)).status()).toBe(400)
+  expect((await request.post(`${endpoint}/reload`)).status()).toBe(202)
+  expect((await request.post(`${endpoint}/reload`)).status()).toBe(202)
+  expect(await (await request.get(endpoint)).json()).toMatchObject({ canReload: true, reloadPending: true })
+})
+
+test('a scheduled rules reload opens a fresh Codex thread and retains earlier history', async ({ request }) => {
+  const project = path.join(tempDir, 'reload-fixture')
+  const dataDirectory = path.join(tempDir, 'reload-data')
+  await seedInstructionTask(dataDirectory, project)
+  const codexHome = path.join(tempDir, 'reload-codex-home')
+  const sessions = path.join(codexHome, 'sessions')
+  await mkdir(sessions, { recursive: true })
+  await writeFile(path.join(sessions, `rollout-fixture-${previousRuleSession}.jsonl`), [
+    { type: 'session_meta', payload: { id: previousRuleSession, cwd: project } },
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [
+      { type: 'input_text', text: `# AGENTS.md instructions for ${project}\n\n<INSTRUCTIONS>\nSTALE_INSTRUCTIONS\n</INSTRUCTIONS>` },
+    ] } },
+    { type: 'event_msg', payload: { type: 'user_message', message: 'Original Codex message' } },
+  ].map(row => JSON.stringify(row)).join('\n') + '\n')
+  const codexBinary = path.join(tempDir, 'reload-codex.mjs')
+  await writeFile(codexBinary, `#!/usr/bin/env node
+import { createInterface } from 'node:readline'
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line)
+  if (id === undefined) continue
+  let result = {}
+  if (method === 'thread/start') result = { thread: { id: 'fresh-codex-thread' } }
+  else if (method === 'thread/inject_items') {
+    const text = JSON.stringify(params.items)
+    if (text.includes('STALE_INSTRUCTIONS') || !text.includes('Original Codex message')) {
+      console.log(JSON.stringify({ id, error: { code: -32602, message: 'Incorrect conversation replay' } }))
+      continue
+    }
+  } else if (method !== 'initialize' && method !== 'turn/start') {
+    console.log(JSON.stringify({ id, error: { code: -32601, message: 'Unexpected method: ' + method } }))
+    continue
+  }
+  console.log(JSON.stringify({ id, result }))
+}
+`, { mode: 0o700 })
+  const port = await unusedPort()
+  const url = `http://127.0.0.1:${port}`
+  const accessToken = 'relay-rule-fixture-token'
+  const headers = { Authorization: `Bearer ${accessToken}` }
+  const service = spawn(process.execPath, ['dist-server/packages/agent/src/server.js'], {
+    env: { ...serviceEnv, PORT: String(port), RELAY_DATA_DIR: dataDirectory, RELAY_AUTH_TOKEN: accessToken, CODEX_BIN: codexBinary, CODEX_HOME: codexHome },
+    stdio: 'ignore',
+  })
+  try {
+    await waitForService(`${url}/api/health`, service)
+    const task = `${url}/api/tasks/${ruleTaskId}`
+    const rules = `${task}/project-instructions`
+    expect((await request.get(`${rules}/content`, { params: { path: 'AGENTS.md' } })).status()).toBe(401)
+    expect((await request.post(`${rules}/reload`)).status()).toBe(401)
+    expect((await request.post(`${rules}/reload`, { headers })).status()).toBe(202)
+    const current = '# Latest rules\n'
+    await writeFile(path.join(project, 'AGENTS.md'), current)
+    expect((await request.post(`${task}/messages`, { headers, data: { message: 'Continue with the new rules' } })).status()).toBe(202)
+    await expect.poll(async () => (await (await request.get(rules, { headers })).json())).toMatchObject({
+      reloadPending: false,
+      sessionStart: [{ path: 'AGENTS.md', version: sha256(current) }],
+    })
+    const history = await request.get(`${task}/history`, { headers })
+    expect(history.status()).toBe(200)
+    expect((await history.json()).items).toContainEqual({ role: 'user', text: 'Original Codex message' })
+    expect((await request.post(`${rules}/reload`, { headers })).status()).toBe(409)
+  } finally {
+    service.kill('SIGTERM')
+  }
 })
 
 test('mobile task model settings are compact until expanded', async ({ page }) => {

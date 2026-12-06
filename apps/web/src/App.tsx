@@ -9,11 +9,11 @@ import {
 import { MemoryPanel } from './MemoryPanel'
 import { ProjectImagesPanel } from './ProjectImagesPanel'
 import { AgentSettingsPage } from './AgentSettingsPage'
-import { AgentRequestError, apiAgentService, getTaskProjectInstructions, getTaskTokenUsage, listAgentAccounts, listClaudeModels, listCodexModels, listTaskEvents, listTaskHistory, type AgentAccount, type CodexModel } from './services/apiAgentService'
+import { AgentRequestError, apiAgentService, getTaskProjectInstructionContent, getTaskProjectInstructions, getTaskTokenUsage, listAgentAccounts, listClaudeModels, listCodexModels, listTaskEvents, listTaskHistory, requestTaskProjectInstructionReload, type AgentAccount, type CodexModel } from './services/apiAgentService'
 import { isExecutionLog, isFinalAssistantMessage, isStreamingDelta, mergeEventSnapshots, mergeSessionTimeline, type TranscriptMessage } from './services/chatTranscript'
 import { type AgentName, type Task } from './services/agentService'
 import { authenticatedFetch, getRelayAccessToken } from './services/auth'
-import type { PendingApproval, ProjectInstructionStatus } from '../../../packages/protocol/src/types.js'
+import type { PendingApproval, ProjectInstructionContent, ProjectInstructionFile, ProjectInstructionStatus } from '../../../packages/protocol/src/types.js'
 
 const copy = {
   en: { workspace: 'WORKSPACE', connected: 'Connected', overview: 'Overview', projects: 'Projects', activity: 'Activity', workspaces: 'WORKSPACES', recentTasks: 'Recent tasks', projectActivity: 'PROJECT ACTIVITY', newTask: 'New task', searchTasks: 'Search tasks', running: 'Running', completed: 'Completed', readingSize: 'READING SIZE', language: 'LANGUAGE', completionSound: 'COMPLETION SOUND', autoApproval: 'Auto-approve eligible requests', autoApprovalHelp: 'Allows commands, reviewed file changes, and current-turn permissions.', autoAcceptDefaultForms: 'Auto-accept forms with defaults', autoAcceptDefaultFormsHelp: 'Submits an MCP form only when every required field has a valid default. Links and Codex questions still need you.', soundEnabled: 'Play when a task finishes', quotaResetSoundEnabled: 'Play when quota resets', soundStyle: 'Sound', chimeSound: 'Chime', bellSound: 'Bell', digitalSound: 'Digital', volume: 'Volume', previewSound: 'Preview sound', task: 'Task', agent: 'Agent', startTask: 'Start task', cancel: 'Cancel', ask: 'Ask', sendHint: 'Enter for new line · Shift + Enter to send', liveOutput: 'LIVE OUTPUT', selectedTask: 'SELECTED TASK' },
@@ -169,29 +169,91 @@ const ChatTranscript = memo(function ChatTranscript({ messages, agent, language,
   }}>{loadingOlder && <div className="history-loading-indicator">{language === 'zh' ? '正在加载更早的消息…' : 'Loading earlier messages…'}</div>}{chatMessages.map((message, index) => <ChatMessage key={message.id ?? `${message.role}-${index}`} message={message} agent={agent} language={language} />)}</div>
 })
 
-function ProjectInstructions({ status, language }: { status: ProjectInstructionStatus; language: 'en' | 'zh' }) {
+function ProjectInstructionPreview({ taskId, file, refreshKey, language }: {
+  taskId: string; file: ProjectInstructionFile; refreshKey: number; language: 'en' | 'zh'
+}) {
+  const { path, version } = file
   const zh = language === 'zh'
+  const [open, setOpen] = useState(false)
+  const [content, setContent] = useState<ProjectInstructionContent | 'unavailable' | null>(null)
+  useEffect(() => {
+    setContent(null)
+    if (!open) return
+    const controller = new AbortController()
+    void getTaskProjectInstructionContent(taskId, path, controller.signal).then(result => {
+      if (!controller.signal.aborted) setContent(result)
+    }, () => {
+      if (!controller.signal.aborted) setContent('unavailable')
+    })
+    return () => controller.abort()
+  }, [open, taskId, path, version, refreshKey])
+
+  const preview = content === 'unavailable' ? null : content
+  const previewVersion = preview?.version ?? version
+  return <details className="project-instruction-preview" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary><code title={previewVersion}>{path} · {previewVersion.slice(0, 8)}</code></summary>
+    {open && !content && <p role="status">{zh ? '正在读取文件…' : 'Reading the file…'}</p>}
+    {open && content === 'unavailable' && <p role="status">{zh ? '无法读取当前文件' : 'Could not read the current file'}</p>}
+    {open && preview?.text === '' && <p>{zh ? '文件为空' : 'The file is empty'}</p>}
+    {open && preview?.text && <pre tabIndex={0} aria-label={path}>{preview.text}</pre>}
+  </details>
+}
+
+function ProjectInstructions({ taskId, status, busy, refreshKey, refreshing, refreshFailed, onRefresh, language }: {
+  taskId: string; status: ProjectInstructionStatus; busy: boolean; refreshKey: number
+  refreshing: boolean; refreshFailed: boolean; onRefresh: () => void; language: 'en' | 'zh'
+}) {
+  const zh = language === 'zh'
+  const [requestingReload, setRequestingReload] = useState(false)
+  const [reloadFailed, setReloadFailed] = useState(false)
+  const reload = async () => {
+    setRequestingReload(true)
+    setReloadFailed(false)
+    try {
+      await requestTaskProjectInstructionReload(taskId)
+      onRefresh()
+    } catch {
+      setReloadFailed(true)
+    } finally {
+      setRequestingReload(false)
+    }
+  }
   const summaries = {
     unchanged: zh ? '与会话开始时一致' : 'Unchanged since session start',
     changed: zh ? '会话开始后规则有变化' : 'Changed since session start',
     unrecorded: zh ? '会话开始时未记录版本' : 'Session start version unavailable',
     unavailable: zh ? '部分规则文件无法读取' : 'Some rules could not be read',
   }
-  const list = (files: ProjectInstructionStatus['current']) => files.length
-    ? files.map(file => <code key={file.path} title={file.version}>{file.path} · {file.version.slice(0, 8)}</code>)
-    : <span>{zh ? '未发现规则文件' : 'No instruction files found'}</span>
+  const noFiles = <span>{zh ? '未发现规则文件' : 'No instruction files found'}</span>
   return <details className={`project-instructions ${status.comparison}`}>
     <summary>{zh ? '项目规则' : 'Project instructions'} · {status.loaded
       ? (zh ? `已确认加载 ${status.loaded.files.length} 项` : `${status.loaded.files.length} confirmed loaded`)
       : (zh ? '尚无加载证据' : 'No load evidence yet')} · {summaries[status.comparison]}</summary>
+    <div className="project-instruction-actions">
+      <button className="secondary-btn" disabled={refreshing} onClick={onRefresh}>
+        {zh ? '刷新文件' : 'Refresh files'}
+      </button>
+      <button className="secondary-btn" disabled={busy || !status.canReload || status.reloadPending || refreshing || requestingReload} onClick={() => void reload()}>
+        {zh ? '让 Agent 重载规则' : 'Reload Agent rules'}
+      </button>
+      {refreshing && <span role="status">{zh ? '正在刷新…' : 'Refreshing…'}</span>}
+      {status.reloadPending && <span role="status">{zh ? '下一条消息会在新会话中读取规则' : 'The next message will load rules in a new session'}</span>}
+      {refreshFailed && <span role="status">{zh ? '无法刷新文件' : 'Could not refresh the files'}</span>}
+      {reloadFailed && <span role="status">{zh ? '无法安排重载，请等当前轮结束后重试' : 'Could not schedule the reload. Retry after the current turn.'}</span>}
+    </div>
     {status.loaded && <div>
       <span>{status.loaded.source === 'codex-transcript'
         ? (zh ? 'Codex 会话启动记录' : 'Codex session startup record')
         : (zh ? 'Claude 文件加载事件' : 'Claude instruction load events')}</span>
       {status.loaded.files.map(file => <code key={file.path} title={file.version}>{file.path}{file.version && ` · ${file.version.slice(0, 8)}`}</code>)}
     </div>}
-    <div><span>{zh ? '仓库根目录当前版本' : 'Current repository versions'}</span>{list(status.current)}</div>
-    {status.comparison === 'changed' && status.sessionStart && <div><span>{zh ? '会话开始时' : 'At session start'}</span>{list(status.sessionStart)}</div>}
+    <div><span>{zh ? '项目文件当前版本' : 'Current repository versions'}</span>{status.current.length
+      ? status.current.map(file => <ProjectInstructionPreview key={file.path} taskId={taskId} file={file} refreshKey={refreshKey} language={language} />)
+      : noFiles}</div>
+    {status.comparison === 'changed' && status.sessionStart && <div>
+      <span>{zh ? '会话开始时' : 'At session start'}</span>
+      {status.sessionStart.length ? status.sessionStart.map(file => <code key={file.path} title={file.version}>{file.path} · {file.version.slice(0, 8)}</code>) : noFiles}
+    </div>}
   </details>
 }
 
@@ -451,7 +513,8 @@ function App() {
     })
   }
   const [sessionHistory, setSessionHistory] = useState<Array<{ role: 'user' | 'assistant'; text: string }>>([])
-  const [projectInstructions, setProjectInstructions] = useState<{ taskId: string; status: ProjectInstructionStatus } | null>(null)
+  const [projectInstructions, setProjectInstructions] = useState<{ taskId: string; status: ProjectInstructionStatus; refreshKey: number; refreshFailed: boolean } | null>(null)
+  const [instructionRefreshKey, setInstructionRefreshKey] = useState(0)
   const [visibleChatCount, setVisibleChatCount] = useState(CHAT_HISTORY_PAGE_SIZE)
   const [historyCursor, setHistoryCursor] = useState<string | null>(null)
   const [historyLoading, setHistoryLoading] = useState(false)
@@ -945,6 +1008,7 @@ function App() {
         projectId?: string
         agent?: AgentName
         accountId?: string
+        sessionId?: string
         model?: string | null
         reasoningEffort?: string | null
         event?: {
@@ -975,6 +1039,7 @@ function App() {
           if (!message.accountId || active?.agent !== 'Claude' || (active.accountId ?? 'claude-default') === message.accountId) setClaudeRateLimit(message.rateLimits)
         }
         if (message.type === 'task_agent_changed' && message.taskId && message.agent) setTasks(current => current.map(task => task.id === message.taskId ? { ...task, agent: message.agent!, accountId: message.accountId ?? task.accountId, color: message.agent === 'Codex' ? 'violet' : 'orange', model: message.model ?? undefined, reasoningEffort: message.reasoningEffort ?? undefined } : task))
+        if (message.type === 'task_session_started' && message.taskId && message.sessionId) setTasks(current => current.map(task => task.id === message.taskId ? { ...task, remoteSessionId: message.sessionId } : task))
         if (message.type === 'memory_changed' && message.projectId === projectId) setMemoryReloadKey(current => current + 1)
         if (message.type === 'provider_settings' && message.settings?.deepseek) {
           setClaudeContextWindow(message.settings.claudeContextWindow ?? null)
@@ -1040,7 +1105,6 @@ function App() {
 
   useEffect(() => {
     const taskId = activeHistoryTask?.id
-    setProjectInstructions(null)
     if (!taskId) return
     let stopped = false
     let timer: number | undefined
@@ -1048,7 +1112,10 @@ function App() {
     const refresh = async () => {
       const status = await getTaskProjectInstructions(taskId).catch(() => null)
       if (stopped) return
-      setProjectInstructions(status ? { taskId, status } : null)
+      setProjectInstructions(previous => {
+        if (status) return { taskId, status, refreshKey: instructionRefreshKey, refreshFailed: false }
+        return previous?.taskId === taskId ? { ...previous, refreshKey: instructionRefreshKey, refreshFailed: true } : null
+      })
       if (activeHistoryTask.state === 'running' && (activeHistoryTask.agent === 'Claude' || (!status?.loaded && ++attempts < 4))) {
         timer = window.setTimeout(() => void refresh(), 5_000)
       }
@@ -1058,7 +1125,7 @@ function App() {
       stopped = true
       window.clearTimeout(timer)
     }
-  }, [activeHistoryTask?.id, activeHistoryTask?.agent, activeHistoryTask?.accountId, activeHistoryTask?.remoteSessionId, activeHistoryTask?.state])
+  }, [activeHistoryTask?.id, activeHistoryTask?.agent, activeHistoryTask?.accountId, activeHistoryTask?.remoteSessionId, activeHistoryTask?.state, instructionRefreshKey])
 
   const activityTaskKey = tasks.map(task => `${task.id ?? ''}:${task.title}`).join('|')
   useEffect(() => {
@@ -1520,7 +1587,13 @@ function App() {
             <div className="preview-top"><div className="preview-title"><span className="eyebrow">{text.selectedTask}</span><div className="preview-task-heading">{taskMaximized && <span className="maximized-project-name" title={localProject?.name ?? 'Local project'}>{localProject?.name ?? 'Local project'}</span>}<h3 title={tasks[activeTask].title}>{truncateTaskTitle(tasks[activeTask].title)}</h3></div></div><div className="preview-actions"><button className="execution-log-toggle" onClick={() => setExecutionLogsCollapsed(current => !current)} aria-expanded={!executionLogsCollapsed} title={language === 'zh' ? '显示或收起执行日志' : 'Show or hide execution logs'}><span>⌁</span>{language === 'zh' ? `日志 ${activeExecutionLogs.length}` : `Logs ${activeExecutionLogs.length}`}</button><button className="task-maximize-toggle" onClick={toggleTaskMaximized} aria-pressed={taskMaximized} aria-label={taskMaximized ? (language === "zh" ? "退出任务专注模式" : "Exit task focus mode") : (language === "zh" ? "最大化当前任务" : "Maximize current task")} title={taskMaximized ? (language === "zh" ? "退出专注模式（Esc）" : "Exit focus mode (Esc)") : (language === "zh" ? "最大化当前任务" : "Maximize current task")}>{taskMaximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button>{(tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval') && <button className="secondary-btn task-interrupt" onClick={() => interruptTask(tasks[activeTask])}><Square size={13} /> {language === 'zh' ? '中断' : 'Interrupt'}</button>}{tasks[activeTask].remoteSessionId && tasks[activeTask].state !== 'running' && tasks[activeTask].state !== 'waiting_for_approval' && <button className="secondary-btn task-interrupt task-compact" onClick={() => compactTask(tasks[activeTask])} title={language === 'zh' ? '把之前的对话总结成摘要，之后每轮读取的上下文更少。压缩本身会消耗一次额度。' : 'Summarize the conversation so later turns read less context. Compacting itself uses some quota.'}><Shrink size={13} /> {language === 'zh' ? '压缩上下文' : 'Compact'}</button>}<button className="icon-btn selected-task-delete" onClick={() => deleteTask(tasks[activeTask], activeTask)} disabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval'} title={language === 'zh' ? '从 Relay 删除任务' : 'Remove task from Relay'} aria-label={language === 'zh' ? `删除 ${tasks[activeTask].title}` : `Delete ${tasks[activeTask].title}`}><Trash2 size={14} /></button></div></div>
             <div className="preview-agent"><span className={`task-agent ${tasks[activeTask].color}`}>{tasks[activeTask].agent === 'Codex' ? 'C' : '✦'}</span><span>{tasks[activeTask].agent}</span><span className={`status-badge ${tasks[activeTask].state}`}>{tasks[activeTask].state === 'running' ? <><span className="worker-animation" role="img" aria-label="Agent is working">🧑‍🔧<span>🔨</span></span> {statusLabel(tasks[activeTask].state)}</> : statusLabel(tasks[activeTask].state)}</span><TaskDuration task={tasks[activeTask]} language={language} />{tasks[activeTask].handoffTokens ? <span className="handoff-tokens" title={language === 'zh' ? '交接内容和检查点规则的估算 token' : 'Estimated tokens for handoffs and checkpoint rules'}>{language === 'zh' ? '交接' : 'Handoff'} ~{tasks[activeTask].handoffTokens.toLocaleString()} tokens</span> : null}</div>
             {(tasks[activeTask].pendingApprovals ?? []).map(approval => <ApprovalCard key={approval.id} approval={approval} agent={tasks[activeTask].agent} language={language} onRespond={response => respondToApproval(tasks[activeTask], approval.id, response)} />)}
-            {projectInstructions && projectInstructions.taskId === tasks[activeTask].id && <ProjectInstructions status={projectInstructions.status} language={language} />}
+            {projectInstructions && projectInstructions.taskId === tasks[activeTask].id && <ProjectInstructions
+              key={projectInstructions.taskId} taskId={projectInstructions.taskId} status={projectInstructions.status}
+              busy={activeHistoryTask.state === 'running' || activeHistoryTask.state === 'waiting_for_approval'}
+              refreshKey={projectInstructions.refreshKey} refreshing={projectInstructions.refreshKey !== instructionRefreshKey}
+              refreshFailed={projectInstructions.refreshFailed} onRefresh={() => setInstructionRefreshKey(key => key + 1)}
+              language={language}
+            />}
             <ChatTranscript key={tasks[activeTask].id} messages={chatMessages} agent={tasks[activeTask].agent} language={language} hasOlder={historyCursor != null} loadingOlder={historyLoading} onLoadOlder={loadOlderTaskHistory} />
             {tasks[activeTask].state === 'failed' && <div className="agent-switch-banner"><span>{language === 'zh' ? `${tasks[activeTask].agent} 没能完成这一轮（例如额度用完）。可以换另一个 Agent 接着做，进度会自动交接。` : `${tasks[activeTask].agent} could not finish this turn (for example, a usage limit). Another agent can continue with a handoff.`}</span><button className="primary-btn" onClick={() => switchAgent(tasks[activeTask].agent === 'Codex' ? 'Claude' : 'Codex')}>{language === 'zh' ? `切换到 ${tasks[activeTask].agent === 'Codex' ? 'Claude' : 'Codex'} 继续` : `Continue with ${tasks[activeTask].agent === 'Codex' ? 'Claude' : 'Codex'}`}</button></div>}
             {sent && <div className="sent-note"><span className="pulse" /> Message sent to {tasks[activeTask].agent}</div>}

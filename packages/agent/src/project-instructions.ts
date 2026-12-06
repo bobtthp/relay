@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { ProjectInstructionSnapshot, ProjectInstructionStatus } from '../../protocol/src/types.js'
+import type { ProjectInstructionContent, ProjectInstructionSnapshot, ProjectInstructionStatus } from '../../protocol/src/types.js'
 
 const instructionPaths = [
   'AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md', 'CLAUDE.local.md', '.claude/AGENTS.md', '.claude/CLAUDE.md',
@@ -19,7 +19,7 @@ export function projectInstructionPath(projectPath: string, file: string) {
   return null
 }
 
-function ruleVersion(root: string, name: string) {
+function readRuleBytes(root: string, name: string) {
   const file = fs.realpathSync(path.join(root, name))
   if (!file.startsWith(root + path.sep)) return null
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants
@@ -27,13 +27,27 @@ function ruleVersion(root: string, name: string) {
   try {
     const before = fs.fstatSync(fd)
     if (!before.isFile() || before.size > maximumRuleBytes) return null
+    const resolved = fs.realpathSync(file)
+    if (!resolved.startsWith(root + path.sep)) return null
+    const expected = fs.statSync(resolved)
+    if (expected.dev !== before.dev || expected.ino !== before.ino) return null
     const bytes = Buffer.alloc(before.size + 1)
     const size = fs.readSync(fd, bytes, 0, bytes.length, 0)
-    if (size !== before.size || fs.fstatSync(fd).mtimeMs !== before.mtimeMs) return null
-    const context = bytes.toString('utf8', 0, size).replaceAll('\r\n', '\n').trim()
-    return { version: sha256(bytes.subarray(0, size)), contextVersion: sha256(context), contextLength: context.length }
+    const after = fs.fstatSync(fd)
+    if (size !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) return null
+    return bytes.subarray(0, size)
   } finally {
     fs.closeSync(fd)
+  }
+}
+
+export function readProjectInstructionContent(projectPath: string, name: string): ProjectInstructionContent | null {
+  if (!instructionPaths.includes(name)) return null
+  try {
+    const bytes = readRuleBytes(fs.realpathSync(projectPath), name)
+    return bytes && { version: sha256(bytes), text: bytes.toString('utf8') }
+  } catch {
+    return null
   }
 }
 
@@ -44,9 +58,11 @@ export function readProjectInstructionSnapshot(projectPath: string): ProjectInst
   catch { return { ...snapshot, incomplete: true } }
   for (const name of instructionPaths) {
     try {
-      const version = ruleVersion(root, name)
-      if (version) snapshot.files.push({ path: name, ...version })
-      else snapshot.incomplete = true
+      const bytes = readRuleBytes(root, name)
+      if (bytes) {
+        const context = bytes.toString('utf8').replaceAll('\r\n', '\n').trim()
+        snapshot.files.push({ path: name, version: sha256(bytes), contextVersion: sha256(context), contextLength: context.length })
+      } else snapshot.incomplete = true
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') snapshot.incomplete = true
     }

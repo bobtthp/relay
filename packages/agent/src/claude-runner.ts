@@ -124,6 +124,7 @@ export type ClaudeTurnCallbacks = {
 export type ClaudeTurnOptions = {
   cwd: string
   resume?: string
+  canStart?: () => boolean
   model?: string
   effort?: string
   /** Shared project memory: redirects Claude's auto-memory here and appends Relay's memory rules. */
@@ -305,6 +306,7 @@ export class ClaudeRunner {
     // Different options, or an interrupt that never ended the turn: replace the process.
     if (previous) this.release(taskId, { force: previous.busy })
     const executable = await this.executableOptions()
+    if (options.canStart && !options.canStart()) return
     if (this.runs.has(taskId)) throw new Error('Claude is already running this task')
     const prompts = new PromptQueue()
     prompts.push(prompt)
