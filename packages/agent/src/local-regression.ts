@@ -48,8 +48,10 @@ export async function projectSnapshot(projectPath: string) {
 
 export async function runRegressionStep(step: RegressionStep, projectPath: string, timeoutMs = 20 * 60_000): Promise<RegressionStepResult> {
   const startedAt = Date.now()
+  const useLoginShell = process.platform === 'darwin'
+  const shell = useLoginShell ? '/bin/zsh' : '/bin/sh'
   return new Promise(resolve => {
-    const child = spawn('/bin/zsh', ['-lc', step.command], { cwd: projectPath, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(shell, [useLoginShell ? '-lc' : '-c', step.command], { cwd: projectPath, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] })
     let tail = ''
     let timedOut = false
     let settled = false
