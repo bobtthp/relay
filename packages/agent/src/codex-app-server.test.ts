@@ -14,12 +14,18 @@ import readline from 'node:readline'
 const launches = process.env.FAKE_CODEX_LAUNCHES
 const launch = Number(fs.existsSync(launches) ? fs.readFileSync(launches, 'utf8') : '0') + 1
 fs.writeFileSync(launches, String(launch))
+let firstRead
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const message = JSON.parse(line)
   if (message.method === 'initialize') process.stdout.write(JSON.stringify({ id: message.id, result: {} }) + '\\n')
-  if (message.method === 'account/rateLimits/read') process.stdout.write(JSON.stringify(launch === 1
-    ? { id: message.id, error: { code: 401, message: 'Unauthorized' } }
-    : { id: message.id, result: { rateLimitsByLimitId: { codex: { primary: { usedPercent: 10 } } } } }) + '\\n')
+  if (message.method !== 'account/rateLimits/read') return
+  if (launch === 1) {
+    if (firstRead === undefined) { firstRead = message.id; return }
+    // A restart must release the second read even when the dying process never answers it.
+    process.stdout.write(JSON.stringify({ id: firstRead, error: { code: 401, message: 'Unauthorized' } }) + '\\n')
+    return
+  }
+  process.stdout.write(JSON.stringify({ id: message.id, result: { rateLimitsByLimitId: { codex: { primary: { usedPercent: 10 } } } } }) + '\\n')
 })
 `)
   fs.chmodSync(executable, 0o700)

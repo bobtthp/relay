@@ -29,12 +29,21 @@ export class CodexAppServer {
   private startup?: Promise<void>
   private authRefresh?: Promise<void>
   private nextId = 1
-  private pending = new Map<number, { resolve: (value: Record<string, unknown>) => void; reject: (error: Error) => void; timeout: NodeJS.Timeout }>()
+  private pending = new Map<number, { child: ChildProcessWithoutNullStreams; resolve: (value: Record<string, unknown>) => void; reject: (error: Error) => void; timeout: NodeJS.Timeout }>()
   private handlers = new Set<NotificationHandler>()
   private serverRequestHandlers = new Set<ServerRequestHandler>()
 
   onNotification(handler: NotificationHandler) { this.handlers.add(handler); return () => this.handlers.delete(handler) }
   onServerRequest(handler: ServerRequestHandler) { this.serverRequestHandlers.add(handler); return () => this.serverRequestHandlers.delete(handler) }
+
+  private rejectPending(child: ChildProcessWithoutNullStreams, error: Error) {
+    for (const [id, pending] of this.pending) {
+      if (pending.child !== child) continue
+      this.pending.delete(id)
+      clearTimeout(pending.timeout)
+      pending.reject(error)
+    }
+  }
 
   private async ensureStarted() {
     if (this.startup) return this.startup
@@ -43,6 +52,7 @@ export class CodexAppServer {
       const child = spawn(codexBinary, ['app-server', ...configOverrides.flatMap(override => ['-c', override])], { stdio: 'pipe', env })
       this.process = child
       createInterface({ input: child.stdout }).on('line', line => {
+        if (this.process !== child) return
         try {
           const message = JSON.parse(line) as RpcMessage
           if (message.method && message.id !== undefined) {
@@ -61,15 +71,15 @@ export class CodexAppServer {
           } else this.handlers.forEach(handler => handler(message))
         } catch { /* Ignore diagnostics that are not JSON-RPC messages. */ }
       })
-      child.once('error', reject)
-      child.once('exit', (code, signal) => {
-        // After restart() a replacement process may already own this client.
-        if (this.process && this.process !== child) return
-        this.process = undefined
-        this.startup = undefined
-        for (const pending of this.pending.values()) { clearTimeout(pending.timeout); pending.reject(new Error(`Codex app-server exited (${signal ?? code ?? 'unknown'})`)) }
-        this.pending.clear()
-      })
+      const stopped = (error: Error) => {
+        if (this.process === child) {
+          this.process = undefined
+          this.startup = undefined
+        }
+        this.rejectPending(child, error)
+      }
+      child.once('error', stopped)
+      child.once('exit', (code, signal) => stopped(new Error(`Codex app-server exited (${signal ?? code ?? 'unknown'})`)))
       this.request('initialize', { clientInfo: { name: 'relay-web', title: 'Relay Web', version: '0.1.0' }, capabilities: { experimentalApi: true } })
         .then(() => { this.notify('initialized', {}); resolve() })
         .catch(reject)
@@ -90,14 +100,16 @@ export class CodexAppServer {
   }
 
   private request(method: string, params: Record<string, unknown>) {
+    const child = this.process
+    if (!child?.stdin.writable) return Promise.reject(new Error('Codex app-server is not available'))
     const id = this.nextId++
     return new Promise<Record<string, unknown>>((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pending.delete(id)
         reject(new Error(`Codex app-server timed out while calling ${method}`))
       }, 30_000)
-      this.pending.set(id, { resolve, reject, timeout })
-      this.process?.stdin.write(`${JSON.stringify({ method, id, params })}\n`)
+      this.pending.set(id, { child, resolve, reject, timeout })
+      child.stdin.write(`${JSON.stringify({ method, id, params })}\n`)
     })
   }
 
@@ -171,18 +183,20 @@ export class CodexAppServer {
 
   async readRateLimits() {
     await this.ensureStarted()
+    const child = this.process
     try { return await this.request('account/rateLimits/read', {}) }
     catch (error) {
       // A profile is often added before its terminal login is completed. The
       // already-running app-server does not reload auth.json, so restart it
       // once after an auth failure and let it pick up the new credentials.
-      if (!(error instanceof Error) || !/(?:^|\D)401(?:\D|$)|unauthorized/i.test(error.message)) throw error
-      if (!this.authRefresh) {
+      const replaced = this.process !== child
+      if (!replaced && (!(error instanceof Error) || !/(?:^|\D)401(?:\D|$)|unauthorized/i.test(error.message))) throw error
+      if (!replaced && !this.authRefresh) {
         this.restart()
         const refresh = this.ensureStarted().finally(() => { if (this.authRefresh === refresh) this.authRefresh = undefined })
         this.authRefresh = refresh
       }
-      await this.authRefresh
+      await (this.authRefresh ?? this.ensureStarted())
       return this.request('account/rateLimits/read', {})
     }
   }
@@ -193,6 +207,7 @@ export class CodexAppServer {
     if (!child) return
     this.process = undefined
     this.startup = undefined
+    this.rejectPending(child, new Error('Codex app-server restarted'))
     child.kill('SIGTERM')
   }
 }
