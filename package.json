@@ -12,6 +12,7 @@
     "packages/*"
   ],
   "scripts": {
+    "postinstall": "node scripts/prepare-node-pty.mjs",
     "dev": "vite --config apps/web/vite.config.ts",
     "dev:backend": "npm run build:backend && node dist-server/packages/agent/src/server.js",
     "dev:all": "node scripts/dev.mjs",
@@ -25,9 +26,12 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.319",
     "@vitejs/plugin-react": "6.1.1",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "cors": "2.8.6",
     "express": "5.2.1",
     "lucide-react": "1.47.0",
+    "node-pty": "^1.1.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-markdown": "^10.1.0",

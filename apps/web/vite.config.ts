@@ -13,6 +13,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': agentUrl,
+      '/ws/terminal': { target: agentUrl, ws: true },
       '/ws': agentUrl.replace(/^http/, 'ws'),
     },
   },

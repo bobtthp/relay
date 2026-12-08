@@ -1,3 +1,4 @@
+import { projectTerminalServer } from './project-terminal.js'
 import express from 'express'
 import { createServer } from 'node:http'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -52,11 +53,12 @@ const publicImageUploadAttempts = new Map<string, number[]>()
 const HISTORY_PAGE_SIZE = 10
 const port = Number(process.env.PORT ?? 3000)
 const host = process.env.RELAY_HOST ?? '0.0.0.0'
+const terminalEnabled = process.env.RELAY_WEB_TERMINAL === '1'
 const isLoopbackHost = host === '127.0.0.1' || host === 'localhost' || host === '::1'
 const authTokenPath = process.env.RELAY_AUTH_TOKEN_FILE ?? path.join(process.env.RELAY_DATA_DIR ?? path.join(os.homedir(), '.relay-web'), 'auth-token')
 const loadOrCreateAuthToken = () => {
   if (process.env.RELAY_AUTH_TOKEN) return process.env.RELAY_AUTH_TOKEN
-  if (isLoopbackHost) return undefined
+  if (isLoopbackHost && !terminalEnabled) return undefined
   fs.mkdirSync(path.dirname(authTokenPath), { recursive: true, mode: 0o700 })
   try {
     const token = fs.readFileSync(authTokenPath, 'utf8').trim()
@@ -329,7 +331,20 @@ const hydrateProjectCache = (project: typeof projects[number]) => {
   })
 }
 for (const project of projects) hydrateProjectCache(project)
-const websocket = new WebSocketServer({ server, path: '/ws' })
+const websocket = new WebSocketServer({ noServer: true })
+const projectTerminal = projectTerminalServer(
+  terminalEnabled ? authToken : undefined,
+  id => projects.find(project => project.id === id)?.path,
+)
+server.on('upgrade', (request, socket, head) => {
+  const pathname = request.url?.split('?')[0]
+  const target = pathname === '/ws' ? websocket : pathname === '/ws/terminal' ? projectTerminal.server : undefined
+  if (!target || shuttingDown) {
+    socket.destroy()
+    return
+  }
+  target.handleUpgrade(request, socket, head, client => target.emit('connection', client, request))
+})
 const authenticatedSockets = new WeakSet<WebSocket>()
 
 const broadcast = (message: unknown) => {
@@ -1600,6 +1615,7 @@ app.delete('/api/projects/:projectId', (request, response) => {
   try {
     const nextPath = removeSavedProject(project.path)
     deleteProjectImageShare(project.id)
+    projectTerminal.closeProject(project.id)
     refreshProjects(nextPath)
     const taskIds = new Set(tasks.filter(task => task.projectId === project.id).map(task => task.id))
     for (let index = tasks.length - 1; index >= 0; index--) if (taskIds.has(tasks[index].id)) tasks.splice(index, 1)
@@ -2311,6 +2327,7 @@ server.listen(port, host, () => {
 const shutdown = () => {
   if (shuttingDown) return
   shuttingDown = true
+  projectTerminal.stop()
   flushEventPersists()
   const now = new Date()
   for (const task of tasks) {

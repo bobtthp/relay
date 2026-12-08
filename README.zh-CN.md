@@ -57,6 +57,12 @@ npm run dev:all
 `http://localhost:5173`。首次打开时，在 Relay 界面中选择一个本地 Git 仓库。
 浏览器要求访问令牌时，在终端运行 `cat ~/.relay-web/auth-token` 查看。
 
+## 项目终端
+
+在 Mac 上以 `RELAY_WEB_TERMINAL=1 npm run dev:backend` 启动 Agent，然后在项目页点 **打开终端**。终端从当前项目目录启动，使用 macOS 用户的 shell 和权限。可以直接输入 `codex` 或 `claude`，前提是 CLI 已安装且可从 shell 找到。点 **返回任务**、切换项目或断开连接都会结束这次终端会话。
+
+Homebrew 或 LaunchAgent 安装需要在 Agent 的服务环境里设置 `RELAY_WEB_TERMINAL=1` 并重启服务。启用终端后，即使 Agent 只监听本机，浏览器也需要 Relay 访问令牌。只在受信网络上使用终端。
+
 ## 开发
 
 ```sh

@@ -65,6 +65,12 @@ In a second terminal, run `npm run dev` and open `http://localhost:5173`.
 On first launch, choose a local Git repository in the Relay UI. When the
 browser asks for the access token, read it with `cat ~/.relay-web/auth-token`.
 
+## Project terminal
+
+Start the Agent with `RELAY_WEB_TERMINAL=1 npm run dev:backend` on your Mac, then select **Open terminal** on a project page. The shell starts in the project directory with your macOS user's permissions. Run `codex` or `claude` once the CLI is installed and available in that shell. Returning to tasks, changing projects, or disconnecting ends the terminal session.
+
+For Homebrew or LaunchAgent installs, set `RELAY_WEB_TERMINAL=1` in the Agent service environment and restart it. The browser needs a Relay access token even when the Agent listens only on loopback. Use the terminal on a trusted network.
+
 ## Development
 
 ```sh
