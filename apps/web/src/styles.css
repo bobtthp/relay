@@ -775,11 +775,11 @@ button, input, select, textarea { font-family:var(--font-ui); font-size:var(--ty
 .local-provider-form > button { grid-column:1 / -1; justify-content:center; }
 .local-provider-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
 .local-provider-context { margin-top:14px; padding-top:13px; border-top:1px solid #252c38; }
-.local-provider-context h3 { margin:0 0 6px; font-size:13px; }
+.local-provider-context h3, .agent-settings-subsection h3 { margin:0 0 6px; font-size:13px; }
 .local-provider-context .local-provider-form > p { grid-column:1 / -1; }
-.local-regression-setting { display:grid; gap:7px; margin-top:14px; padding-top:13px; border-top:1px solid #252c38; }
-.local-regression-setting .sound-toggle { margin:0; }
-.local-regression-setting .auto-approval-help { margin:0; }
+.local-regression-setting, .agent-settings-subsection { display:grid; gap:7px; margin-top:14px; padding-top:13px; border-top:1px solid #252c38; }
+.local-regression-setting .sound-toggle, .agent-settings-subsection .sound-toggle { margin:0; }
+.local-regression-setting .auto-approval-help, .agent-settings-subsection .auto-approval-help { margin:0; }
 @media (max-width: 780px) {
   .agent-settings-grid { grid-template-columns:1fr; }
   .agent-settings-accounts { grid-column:auto; }

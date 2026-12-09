@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Bot, ChevronDown, KeyRound, Server, Workflow, BookOpen } from 'lucide-react'
+import { Bot, ChevronDown, KeyRound, Server, BookOpen } from 'lucide-react'
 import { AgentAccountsPanel } from './AgentAccountsPanel'
 import type { AgentAccount } from './services/apiAgentService'
 import { listSkills, type Skill } from './services/apiAgentService'
@@ -65,6 +65,12 @@ export function AgentSettingsPage({
     <div className="agent-settings-grid">
       <div className="agent-settings-card agent-settings-accounts"><div className="agent-settings-card-heading"><Bot size={17} /><div><h2>{zh ? '账号' : 'Accounts'}</h2><p>{zh ? '在项目间共用的 Codex 和 Claude 账号' : 'Codex and Claude accounts shared across projects'}</p></div></div>
         <AgentAccountsPanel embedded accounts={accounts} language={language} onClose={() => {}} onChanged={onAccountsChanged} onUse={onUseAccount} />
+        <section className="agent-settings-subsection">
+          <h3>{zh ? '交接检查点' : 'Handoff checkpoints'}</h3>
+          <p className="auto-approval-help">{zh ? '适用于所有 Agent。' : 'Applies to all agents.'}</p>
+          <label className="sound-toggle auto-approval-toggle"><input type="checkbox" checked={checkpointsEnabled} disabled={providerSaving} onChange={event => onCheckpointsChange(event.target.checked)} /><span>{zh ? '让 Agent 记录进度检查点' : 'Agents keep a progress checkpoint'}</span></label>
+          <p className="auto-approval-help">{zh ? '切换 Agent 时总会附带 Relay 记录的事实，不消耗模型 token。开启后 Agent 还会在工作中维护进度笔记，让交接更完整，但会额外消耗 token。' : 'Switches always include facts Relay recorded at no model-token cost. With this enabled, agents also maintain a progress note for a fuller handoff, using extra tokens.'}</p>
+        </section>
       </div>
       <details className="agent-settings-card agent-settings-collapsible">
         <summary className="agent-settings-card-heading"><KeyRound size={17} /><div><h2>DeepSeek</h2><p>{zh ? '添加本机 API Key，以在模型列表中使用 DeepSeek。' : 'Add a local API key to use DeepSeek models.'}</p></div><ChevronDown className="agent-settings-chevron" size={16} aria-hidden="true" /></summary>
@@ -118,10 +124,7 @@ export function AgentSettingsPage({
           </div>
         )}
       </details>
-      <div className="agent-settings-card"><div className="agent-settings-card-heading"><Workflow size={17} /><div><h2>{zh ? '交接检查点' : 'Handoff checkpoints'}</h2><p>{zh ? '切换 Agent 时让后续 Agent 获取更完整的进度。' : 'Give the next agent a fuller progress note when switching.'}</p></div></div>
-        <label className="sound-toggle auto-approval-toggle"><input type="checkbox" checked={checkpointsEnabled} disabled={providerSaving} onChange={event => onCheckpointsChange(event.target.checked)} /><span>{zh ? '让 Agent 记录进度检查点' : 'Agents keep a progress checkpoint'}</span></label>
-        <p className="auto-approval-help">{zh ? '切换 Agent 时总会附带 Relay 记录的事实，不消耗模型 token。开启后 Agent 还会在工作中维护进度笔记，让交接更完整，但会额外消耗 token。' : 'Switches always include facts Relay recorded at no model-token cost. With this enabled, agents also maintain a progress note for a fuller handoff, using extra tokens.'}</p>
-      </div>
+
     </div>
   </section>
 }
