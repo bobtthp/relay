@@ -431,6 +431,7 @@ test('configures a custom remote model provider from Agent settings', async ({ p
   await mockNonEnvironmentApi(page)
   await page.goto(appUrl)
   await page.getByRole('button', { name: 'Agent settings' }).click()
+  await page.locator('summary').filter({ hasText: 'Custom model provider' }).click()
   await page.getByLabel('Name', { exact: true }).fill('Ollama')
   await page.getByLabel('Base URL').fill('https://models.example.com/v1')
   await page.getByLabel('Model ID').fill('qwen2.5-coder:7b')
@@ -455,8 +456,10 @@ test('Claude context settings validate, persist, reload and clear through the re
   }
   await page.goto(appUrl)
   await page.getByRole('button', { name: 'Agent settings', exact: true }).click()
+  await page.locator('summary').filter({ hasText: 'Custom model provider' }).click()
   const windowInput = page.getByLabel('Claude context window (tokens)', { exact: true })
   const percentInput = page.getByLabel('Auto-compaction percentage (%)', { exact: true })
+  await expect(windowInput).toBeVisible()
   await expect(windowInput).toHaveValue('')
   await windowInput.fill('65536')
   await percentInput.fill('50')
@@ -466,6 +469,7 @@ test('Claude context settings validate, persist, reload and clear through the re
   expect(await (await request.get(endpoint)).json()).toMatchObject({ claudeContextWindow: 65536, claudeAutoCompactPercent: 50 })
   await page.reload()
   await page.getByRole('button', { name: 'Agent settings', exact: true }).click()
+  await page.locator('summary').filter({ hasText: 'Custom model provider' }).click()
   await expect(windowInput).toHaveValue('65536')
   await expect(percentInput).toHaveValue('50')
   // Updating another setting must preserve both overrides.
