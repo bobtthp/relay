@@ -66,12 +66,13 @@ export function AgentSettingsPage({
       <div className="agent-settings-card agent-settings-accounts"><div className="agent-settings-card-heading"><Bot size={17} /><div><h2>{zh ? '账号' : 'Accounts'}</h2><p>{zh ? '在项目间共用的 Codex 和 Claude 账号' : 'Codex and Claude accounts shared across projects'}</p></div></div>
         <AgentAccountsPanel embedded accounts={accounts} language={language} onClose={() => {}} onChanged={onAccountsChanged} onUse={onUseAccount} />
       </div>
-      <div className="agent-settings-card"><div className="agent-settings-card-heading"><KeyRound size={17} /><div><h2>DeepSeek</h2><p>{zh ? '添加本机 API Key，以在模型列表中使用 DeepSeek。' : 'Add a local API key to use DeepSeek models.'}</p></div></div>
+      <details className="agent-settings-card agent-settings-collapsible">
+        <summary className="agent-settings-card-heading"><KeyRound size={17} /><div><h2>DeepSeek</h2><p>{zh ? '添加本机 API Key，以在模型列表中使用 DeepSeek。' : 'Add a local API key to use DeepSeek models.'}</p></div><ChevronDown className="agent-settings-chevron" size={16} aria-hidden="true" /></summary>
         <p className="provider-status">{deepseekStatus.configured ? (deepseekStatus.source === 'environment' ? (zh ? `使用环境变量 ${deepseekStatus.keyHint}` : `Using environment key ${deepseekStatus.keyHint}`) : (zh ? `已设置 ${deepseekStatus.keyHint}` : `Key set ${deepseekStatus.keyHint}`)) : (zh ? '未设置 API Key' : 'No API key set')}</p>
         <form className="provider-key-form" onSubmit={event => { event.preventDefault(); if (deepseekKeyDraft.trim()) onSaveDeepseekKey(deepseekKeyDraft.trim()) }}><input type="password" autoComplete="off" spellCheck={false} placeholder="sk-…" aria-label="DeepSeek API key" value={deepseekKeyDraft} onChange={event => onDeepseekKeyDraftChange(event.target.value)} /><button className="secondary-btn" type="submit" disabled={providerSaving || !deepseekKeyDraft.trim()}>{zh ? '保存' : 'Save'}</button></form>
         {deepseekStatus.source === 'relay' && <button className="secondary-btn provider-key-clear" disabled={providerSaving} onClick={() => onSaveDeepseekKey(null)}>{zh ? '清除 Key' : 'Remove key'}</button>}
         <p className="auto-approval-help provider-help">{zh ? '仅保存在本机 ~/.relay-web。' : 'Stored only on this Mac in ~/.relay-web.'}</p>
-      </div>
+      </details>
       <details className="agent-settings-card agent-settings-local-model agent-settings-collapsible">
         <summary className="agent-settings-card-heading"><Server size={17} /><div><h2>{zh ? '自定义模型 Provider' : 'Custom model provider'}</h2><p>{zh ? '选择 Claude 或 Codex，连接本机、局域网或远程模型服务。' : 'Choose Claude or Codex to connect to a local, LAN, or remote model service.'}</p></div><ChevronDown className="agent-settings-chevron" size={16} aria-hidden="true" /></summary>
         <p className="provider-status">{localModelStatus.configured ? (zh ? `已配置 ${localModelStatus.name} · ${localModelStatus.model}` : `Configured ${localModelStatus.name} · ${localModelStatus.model}`) : (zh ? '尚未配置' : 'Not configured')}</p>
