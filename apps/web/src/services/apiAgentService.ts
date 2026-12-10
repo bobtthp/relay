@@ -1,4 +1,4 @@
-import type { AgentName, AgentService, Task } from './agentService'
+import type { AgentName, AgentService, HarnessId, Task } from './agentService'
 export type { AgentName }
 import type { PendingApproval, ProjectInstructionContent, ProjectInstructionStatus } from '../../../../packages/protocol/src/types.js'
 import { isFinalAssistantMessage, isStreamingDelta, type TokenUsage } from './chatTranscript.js'
@@ -14,6 +14,7 @@ type ApiTask = {
   lastActivityAt: string
   model?: string
   reasoningEffort?: string
+  harness?: HarnessId
   tokenUsage?: { inputTokens: number; cachedInputTokens: number; outputTokens: number; totalTokens: number }
   executionStartedAt?: string
   executionDurationMs?: number
@@ -46,6 +47,7 @@ const toTask = (task: ApiTask): Task => ({
   color: task.agent === 'Codex' ? 'violet' : 'orange',
   model: task.model,
   reasoningEffort: task.reasoningEffort,
+  ...(task.harness ? { harness: task.harness } : {}),
   tokenUsage: task.tokenUsage,
   executionStartedAt: task.executionStartedAt,
   executionDurationMs: task.executionDurationMs,
@@ -74,11 +76,11 @@ export const apiAgentService: AgentService = {
     }
     return toTask(await response.json() as ApiTask)
   },
-  async createTask(agent, title, model, reasoningEffort, accountId) {
+  async createTask(agent, title, model, reasoningEffort, accountId, harness) {
     const response = await authenticatedFetch(`/api/projects/${encodeURIComponent(projectId())}/tasks`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ agent, title, model, reasoningEffort, accountId }),
+      body: JSON.stringify({ agent, title, model, reasoningEffort, accountId, ...(harness && harness !== 'native' ? { harness } : {}) }),
     })
     if (!response.ok) throw await requestError(response, 'Unable to create task')
     return toTask(await response.json() as ApiTask)

@@ -1,5 +1,8 @@
 export type AgentName = 'Codex' | 'Claude'
 
+/** `native`: the agent's own setup with Relay's context. `lean`: short instructions and no tools. */
+export type HarnessId = 'native' | 'lean'
+
 export type Task = {
   id?: string
   remoteSessionId?: string
@@ -11,6 +14,7 @@ export type Task = {
   color: 'violet' | 'orange'
   model?: string
   reasoningEffort?: string
+  harness?: HarnessId
   tokenUsage?: { inputTokens: number; cachedInputTokens: number; outputTokens: number; totalTokens: number }
   executionStartedAt?: string
   executionDurationMs?: number
@@ -23,7 +27,7 @@ export type AgentService = {
   listTasks(): Promise<Task[]>
   listDeletedTasks(projectId: string): Promise<Array<{ id: string; title: string; lastActivityAt: string; deletedAt: string }>>
   restoreDeletedTask(projectId: string, sessionId: string): Promise<Task>
-  createTask(agent: AgentName, title: string, model?: string, reasoningEffort?: string, accountId?: string): Promise<Task>
+  createTask(agent: AgentName, title: string, model?: string, reasoningEffort?: string, accountId?: string, harness?: HarnessId): Promise<Task>
   updateTaskModel(task: Task, model: string, reasoningEffort: string): Promise<Task>
   switchAgent(task: Task, agent: AgentName, model?: string, reasoningEffort?: string, accountId?: string): Promise<Task>
   sendMessage(task: Task, message: string, model?: string, reasoningEffort?: string): Promise<{ ok: true; message: string }>
