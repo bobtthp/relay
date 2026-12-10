@@ -1,7 +1,7 @@
 import type { AgentName, AgentService, Task } from './agentService'
 export type { AgentName }
 import type { PendingApproval, ProjectInstructionContent, ProjectInstructionStatus } from '../../../../packages/protocol/src/types.js'
-import { isFinalAssistantMessage, isStreamingDelta } from './chatTranscript.js'
+import { isFinalAssistantMessage, isStreamingDelta, type TokenUsage } from './chatTranscript.js'
 import { authenticatedFetch } from './auth'
 
 type ApiTask = {
@@ -199,8 +199,8 @@ export async function getSkill(skillName: string): Promise<Skill> {
 export async function listTaskEvents(taskId: string) {
   const response = await authenticatedFetch(`/api/tasks/${taskId}/events`)
   if (!response.ok) throw new Error('Unable to load task events')
-  const body = await response.json() as { items: Array<{ id: string; taskId: string; type?: string; createdAt: string; payload?: { text?: string; raw?: unknown; method?: string; itemId?: string; logType?: 'command' | 'test' | 'warning' | 'error' | 'status' | 'change' | 'tool'; progressState?: 'running' | 'completed'; error?: boolean; stderr?: boolean; agent?: AgentName } }> }
-  return body.items.reduce<Array<{ id: string; taskId: string; text: string; method?: string; itemId?: string; createdAt: string; role: 'user' | 'assistant' | 'progress'; eventType?: string; logType?: 'command' | 'test' | 'warning' | 'error' | 'status' | 'change' | 'tool'; progressState?: 'running' | 'completed'; agent?: AgentName }>>((result, event) => {
+  const body = await response.json() as { items: Array<{ id: string; taskId: string; type?: string; createdAt: string; payload?: { text?: string; raw?: unknown; method?: string; itemId?: string; logType?: 'command' | 'test' | 'warning' | 'error' | 'status' | 'change' | 'tool'; progressState?: 'running' | 'completed'; error?: boolean; stderr?: boolean; agent?: AgentName; tokenUsage?: TokenUsage } }> }
+  return body.items.reduce<Array<{ id: string; taskId: string; text: string; method?: string; itemId?: string; createdAt: string; role: 'user' | 'assistant' | 'progress'; eventType?: string; logType?: 'command' | 'test' | 'warning' | 'error' | 'status' | 'change' | 'tool'; progressState?: 'running' | 'completed'; agent?: AgentName; tokenUsage?: TokenUsage }>>((result, event) => {
     const text = event.payload?.text ?? (event.payload?.raw ? JSON.stringify(event.payload.raw) : '')
     const method = event.payload?.method
     if (!text) return result
@@ -215,7 +215,7 @@ export async function listTaskEvents(taskId: string) {
     if (deltaMessage) {
       deltaMessage.text += text
       deltaMessage.createdAt = event.createdAt
-    } else result.push({ id: event.id, taskId: event.taskId, text, method, itemId: event.payload?.itemId, createdAt: event.createdAt, role, eventType: event.type, logType, progressState: event.payload?.progressState, agent: event.payload?.agent })
+    } else result.push({ id: event.id, taskId: event.taskId, text, method, itemId: event.payload?.itemId, createdAt: event.createdAt, role, eventType: event.type, logType, progressState: event.payload?.progressState, agent: event.payload?.agent, ...(event.payload?.tokenUsage ? { tokenUsage: event.payload.tokenUsage } : {}) })
     return result
   }, [])
 }
