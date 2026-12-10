@@ -1541,6 +1541,40 @@ const imageResponse = (projectId: string, image: ReturnType<typeof projectImageP
   previewUrl: `/api/projects/${encodeURIComponent(projectId)}/images/${encodeURIComponent(image.name)}/content`,
 })
 
+const projectPreviewTypes = new Map(Object.entries({
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
+  '.pdf': 'application/pdf', '.txt': 'text/plain', '.md': 'text/plain',
+  '.csv': 'text/plain', '.log': 'text/plain', '.json': 'text/plain',
+}))
+
+app.get('/api/projects/:projectId/file-content', async (request, response) => {
+  const project = projects.find(item => item.id === request.params.projectId)
+  const file = request.query.path
+  if (!project || typeof file !== 'string' || !file || path.isAbsolute(file) ||
+      file.split(/[\\/]/).some(part => part.startsWith('.') && part !== '.')) {
+    return response.status(404).json({ error: 'File not found' })
+  }
+
+  try {
+    const root = await fs.promises.realpath(project.path)
+    const target = await fs.promises.realpath(path.resolve(root, file))
+    const relative = path.relative(root, target)
+    if (!relative || path.isAbsolute(relative) || relative.split(path.sep).some(part => part.startsWith('.')) ||
+        !(await fs.promises.stat(target)).isFile()) {
+      return response.status(404).json({ error: 'File not found' })
+    }
+
+    const type = projectPreviewTypes.get(path.extname(target).toLowerCase())
+    response.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
+    if (!type) response.attachment(path.basename(target))
+    return response.type(type ?? 'application/octet-stream').sendFile(target)
+  } catch {
+    return response.status(404).json({ error: 'File not found' })
+  }
+})
+
 app.get('/api/projects/:projectId/images', (request, response) => {
   if (!imageProject(request.params.projectId, response)) return
   return response.json({ items: listProjectImages(request.params.projectId).map(image => imageResponse(request.params.projectId, image)) })

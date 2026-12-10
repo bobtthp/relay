@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
+import { ProjectFileLink, type FileProject } from './ProjectFileLink'
 import remarkGfm from 'remark-gfm'
 import {
   Archive, Bot, Brain, Check, ChevronDown, ChevronRight, Copy,
@@ -109,7 +110,7 @@ const ExecutionLogPanel = memo(function ExecutionLogPanel({ logs, taskState, lan
   </section>
 })
 
-const ChatMessage = memo(function ChatMessage({ message, agent, language }: { message: TranscriptMessage; agent: AgentName; language: 'en' | 'zh' }) {
+const ChatMessage = memo(function ChatMessage({ message, agent, language, project }: { project: FileProject; message: TranscriptMessage; agent: AgentName; language: 'en' | 'zh' }) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const copyReply = async () => {
     try {
@@ -136,10 +137,12 @@ const ChatMessage = memo(function ChatMessage({ message, agent, language }: { me
     : copyState === 'failed'
       ? (language === 'zh' ? '复制失败' : 'Copy failed')
       : (language === 'zh' ? '复制回复' : 'Copy response')
-  return <div className={`preview-event session-message ${message.role}`}><div className="event-marker"><MessageSquare size={14} /></div><div><strong>{message.role === 'user' ? 'You' : message.agent ?? agent}{message.createdAt && <span className="event-time">{formatTime(message.createdAt)}</span>}</strong><div className="markdown-output message-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.text}</ReactMarkdown></div>{message.role === 'assistant' && <div className="assistant-message-actions"><button className={`copy-reply-btn${copyState === 'copied' ? ' copied' : ''}${copyState === 'failed' ? ' failed' : ''}`} onClick={() => void copyReply()} aria-label={buttonLabel} title={buttonLabel}>{copyState === 'copied' ? <Check size={13} /> : <Copy size={13} />}<span>{buttonLabel}</span></button></div>}</div></div>
-}, (previous, next) => previous.agent === next.agent && previous.message.agent === next.message.agent && previous.language === next.language && previous.message.id === next.message.id && previous.message.role === next.message.role && previous.message.text === next.message.text && previous.message.createdAt === next.message.createdAt)
+  return <div className={`preview-event session-message ${message.role}`}><div className="event-marker"><MessageSquare size={14} /></div><div><strong>{message.role === 'user' ? 'You' : message.agent ?? agent}{message.createdAt && <span className="event-time">{formatTime(message.createdAt)}</span>}</strong><div className="markdown-output message-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} components={message.role === 'assistant' ? {
+    a: ({ href, children }) => <ProjectFileLink href={href} project={project} language={language}>{children}</ProjectFileLink>,
+  } : undefined}>{message.text}</ReactMarkdown></div>{message.role === 'assistant' && <div className="assistant-message-actions"><button className={`copy-reply-btn${copyState === 'copied' ? ' copied' : ''}${copyState === 'failed' ? ' failed' : ''}`} onClick={() => void copyReply()} aria-label={buttonLabel} title={buttonLabel}>{copyState === 'copied' ? <Check size={13} /> : <Copy size={13} />}<span>{buttonLabel}</span></button></div>}</div></div>
+}, (previous, next) => previous.project === next.project && previous.agent === next.agent && previous.message.agent === next.message.agent && previous.language === next.language && previous.message.id === next.message.id && previous.message.role === next.message.role && previous.message.text === next.message.text && previous.message.createdAt === next.message.createdAt)
 
-const ChatTranscript = memo(function ChatTranscript({ messages, agent, language, hasOlder, loadingOlder, onLoadOlder }: { messages: TranscriptMessage[]; agent: AgentName; language: 'en' | 'zh'; hasOlder: boolean; loadingOlder: boolean; onLoadOlder: () => void }) {
+const ChatTranscript = memo(function ChatTranscript({ messages, agent, language, project, hasOlder, loadingOlder, onLoadOlder }: { project: FileProject; messages: TranscriptMessage[]; agent: AgentName; language: 'en' | 'zh'; hasOlder: boolean; loadingOlder: boolean; onLoadOlder: () => void }) {
   const transcriptRef = useRef<HTMLDivElement>(null)
   const followLatest = useRef(true)
   const preserveScroll = useRef<{ height: number; top: number } | null>(null)
@@ -168,7 +171,7 @@ const ChatTranscript = memo(function ChatTranscript({ messages, agent, language,
       onLoadOlder()
     }
     if (element.scrollTop > 80) loadRequested.current = false
-  }}>{loadingOlder && <div className="history-loading-indicator">{language === 'zh' ? '正在加载更早的消息…' : 'Loading earlier messages…'}</div>}{chatMessages.map((message, index) => <ChatMessage key={message.id ?? `${message.role}-${index}`} message={message} agent={agent} language={language} />)}</div>
+  }}>{loadingOlder && <div className="history-loading-indicator">{language === 'zh' ? '正在加载更早的消息…' : 'Loading earlier messages…'}</div>}{chatMessages.map((message, index) => <ChatMessage key={message.id ?? `${message.role}-${index}`} message={message} agent={agent} language={language} project={project} />)}</div>
 })
 
 function ProjectInstructionPreview({ taskId, file, refreshKey, language }: {
@@ -1623,7 +1626,7 @@ function App() {
               refreshFailed={projectInstructions.refreshFailed} onRefresh={() => setInstructionRefreshKey(key => key + 1)}
               language={language}
             />}
-            <ChatTranscript key={tasks[activeTask].id} messages={chatMessages} agent={tasks[activeTask].agent} language={language} hasOlder={historyCursor != null} loadingOlder={historyLoading} onLoadOlder={loadOlderTaskHistory} />
+            <ChatTranscript key={tasks[activeTask].id} messages={chatMessages} project={localProject} agent={tasks[activeTask].agent} language={language} hasOlder={historyCursor != null} loadingOlder={historyLoading} onLoadOlder={loadOlderTaskHistory} />
             {tasks[activeTask].state === 'failed' && <div className="agent-switch-banner"><span>{language === 'zh' ? `${tasks[activeTask].agent} 没能完成这一轮（例如额度用完）。可以换另一个 Agent 接着做，进度会自动交接。` : `${tasks[activeTask].agent} could not finish this turn (for example, a usage limit). Another agent can continue with a handoff.`}</span><button className="primary-btn" onClick={() => switchAgent(tasks[activeTask].agent === 'Codex' ? 'Claude' : 'Codex')}>{language === 'zh' ? `切换到 ${tasks[activeTask].agent === 'Codex' ? 'Claude' : 'Codex'} 继续` : `Continue with ${tasks[activeTask].agent === 'Codex' ? 'Claude' : 'Codex'}`}</button></div>}
             {sent && <div className="sent-note"><span className="pulse" /> Message sent to {tasks[activeTask].agent}</div>}
             <TaskComposer actions={composerActionsRef} agent={tasks[activeTask].agent} accounts={agentAccounts} accountId={tasks[activeTask].accountId ?? (tasks[activeTask].agent === 'Claude' ? 'claude-default' : 'codex-default')} disabled={activeQuotaExhausted || tasks[activeTask].state === 'waiting_for_approval'} quotaBlocked={activeQuotaExhausted} quotaModel={agentModel || (language === 'zh' ? '当前模型' : 'Current model')} language={language} models={agentModels} model={agentModel} modelDisabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval' || agentModels.length === 0} agentSwitchDisabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval'} effortOptions={agentReasoningOptions} effort={agentEffort} effortDisabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval'} onEffortChange={changeTaskEffort} sendHint={text.sendHint} />

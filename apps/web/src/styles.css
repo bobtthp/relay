@@ -852,3 +852,19 @@ button, input, select, textarea { font-family:var(--font-ui); font-size:var(--ty
 .project-terminal { display:flex; flex:1 1 0; flex-direction:column; min-height:0; min-width:0; margin-top:10px; }
 .project-terminal-screen { flex:1 1 0; min-height:0; overflow:hidden; background:#0d1118; }
 .project-terminal-status { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding-top:8px; font-size:12px; }
+
+.project-file-preview {
+  width: min(92vw, 1000px);
+  max-height: 88vh;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #11161e;
+  color: #e6e7eb;
+}
+.project-file-preview::backdrop { background: rgb(0 0 0 / 70%); }
+.project-file-preview header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.project-file-preview header strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.project-file-preview img, .project-file-preview video { display: block; max-width: 100%; max-height: 72vh; margin: auto; }
+.project-file-preview iframe { width: 100%; height: 70vh; border: 0; }
+.project-file-preview pre { max-height: 70vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
