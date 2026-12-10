@@ -1,5 +1,4 @@
 import { projectTerminalServer } from './project-terminal.js'
-import { claudeHarnessOptions, codexHarnessOverrides, harnessProfile, isHarnessId } from './harness.js'
 import { CodexTurnUsage, codexUsageTotal, TURN_USAGE_METHOD, turnUsageText } from './turn-usage.js'
 import express from 'express'
 import { createServer } from 'node:http'
@@ -12,7 +11,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
 import { events, machines, projects, refreshProjects, tasks } from './local-state.js'
-import type { AgentName, HarnessId, PendingApproval, ProjectInstructionSnapshot, SessionEvent, TokenUsage } from '../../protocol/src/types.js'
+import type { AgentName, PendingApproval, ProjectInstructionSnapshot, SessionEvent, TokenUsage } from '../../protocol/src/types.js'
 import { CodexAppServer, type RpcId, type RpcMessage } from './codex-app-server.js'
 import { ClaudeRunner, ClaudeUnavailableError, type ClaudeToolRequest } from './claude-runner.js'
 import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk'
@@ -93,16 +92,15 @@ const codexClients = new Map<string, CodexAppServer>()
 const claudeClients = new Map<string, ClaudeRunner>()
 const accountForTask = (task: { agent: AgentName; accountId?: string }) => agentAccount(task.accountId, task.agent)
 const codexHomeForTask = (task: { accountId?: string }) => agentAccount(task.accountId, 'Codex')?.configDirectory
-const codexClientKey = (accountId: string, provider: string, harness: HarnessId) => `${accountId}\u0000${provider}\u0000${harness}`
-// Harness settings apply to a whole app-server, so each harness gets its own.
-const codexForAccount = (accountId?: string, provider = 'openai', harness: HarnessId = 'native') => {
+const codexClientKey = (accountId: string, provider: string) => `${accountId}\u0000${provider}`
+const codexForAccount = (accountId?: string, provider = 'openai') => {
   if (provider === LOCAL_MODEL_PROVIDER_ID) {
     const error = localModelSelectionError(providerSettings, 'Codex', `${LOCAL_MODEL_PROVIDER_ID}:${providerSettings.localModel?.model ?? ''}`)
     if (error) throw new Error(error)
   }
   const account = agentAccount(accountId, 'Codex')
   if (!account) throw new Error('Codex account not found')
-  const clientKey = codexClientKey(account.id, provider, harness)
+  const clientKey = codexClientKey(account.id, provider)
   let client = codexClients.get(clientKey)
   if (client) return client
   client = new CodexAppServer(() => {
@@ -113,7 +111,7 @@ const codexForAccount = (accountId?: string, provider = 'openai', harness: Harne
       : [`model_provider=${JSON.stringify(provider)}`, ...(provider === LOCAL_MODEL_PROVIDER_ID && providerSettings.localModel ? [`model=${JSON.stringify(providerSettings.localModel.model)}`, ...localModelContextOverrides(providerSettings)] : [])]
     return {
       env: { ...agentAccountEnvironment(account), ...proxyEnvironment(providerSettings), ...(deepseekKey ? { [DEEPSEEK_ENV_KEY]: deepseekKey } : {}), ...(localKey ? { [LOCAL_MODEL_ENV_KEY]: localKey } : {}) },
-      configOverrides: [...deepseekProviderOverrides, ...localModelProviderOverrides(providerSettings), ...providerOverrides, ...codexHarnessOverrides(harness, account)],
+      configOverrides: [...deepseekProviderOverrides, ...localModelProviderOverrides(providerSettings), ...providerOverrides],
     }
   })
   client.onServerRequest(message => handleCodexServerRequest(client!, account.id, message))
@@ -135,7 +133,7 @@ const claudeForAccount = (accountId?: string, custom = false) => {
   claudeClients.set(clientKey, client)
   return client
 }
-const codexForTask = (task: { accountId?: string; model?: string; modelProvider?: string; harness?: HarnessId }) => codexForAccount(task.accountId, task.model ? modelProviderId(task.model) : task.modelProvider ?? 'openai', task.harness)
+const codexForTask = (task: { accountId?: string; model?: string; modelProvider?: string }) => codexForAccount(task.accountId, task.model ? modelProviderId(task.model) : task.modelProvider ?? 'openai')
 const claudeForTask = (task: { accountId?: string; model?: string }) => claudeForAccount(task.accountId, isLocalModel(task.model))
 const codex = codexForAccount()
 const claude = claudeForAccount()
@@ -170,16 +168,14 @@ const relayWritableRoots = (projectPath: string) => [
   ...(readMemorySettings(projectPath).enabled ? [memoryDirectory(projectPath)] : []),
   ...(providerSettings.checkpointsEnabled ? [checkpointDirectory(projectPath)] : []),
 ]
-/** Shared memory and checkpoints rely on the agent's tools; a harness without them gets neither. */
-const usesRelayContext = (task: { harness?: HarnessId }) => harnessProfile(task.harness).relayContext
-const codexThreadOptions = (task: { model?: string; modelProvider?: string; harness?: HarnessId }, projectPath: string, newThreadFor?: typeof tasks[number]) => {
-  const developerInstructions = usesRelayContext(task) && readMemorySettings(projectPath).enabled ? codexMemoryInstructions(projectPath) : undefined
+const codexThreadOptions = (task: { model?: string; modelProvider?: string }, projectPath: string, newThreadFor?: typeof tasks[number]) => {
+  const developerInstructions = readMemorySettings(projectPath).enabled ? codexMemoryInstructions(projectPath) : undefined
   if (developerInstructions && newThreadFor) {
     addMemoryTokens(newThreadFor, 'injected', developerInstructions)
     newThreadFor.memorySession = memoryDirectory(projectPath)
   }
   const writableRoots = relayWritableRoots(projectPath)
-  return { model: turnModelForTask(task), modelProvider: modelProviderForTask(task), ...(developerInstructions ? { developerInstructions } : {}), ...(writableRoots.length ? { writableRoots } : {}), ...(harnessProfile(task.harness).tools ? {} : { withoutMcpServers: true }) }
+  return { model: turnModelForTask(task), modelProvider: modelProviderForTask(task), ...(developerInstructions ? { developerInstructions } : {}), ...(writableRoots.length ? { writableRoots } : {}) }
 }
 /**
  * thread/resume ignores writable_roots for an existing thread, so a thread that
@@ -217,11 +213,10 @@ const finishCheckpointContinuation = (task: typeof tasks[number], completed: boo
 /** Adds session-scoped Relay notes to a new user turn. */
 const prepareAgentPrompt = (task: typeof tasks[number], projectPath: string, message: string, currentEventId?: string, instructionsReload = false) => {
   let prefix = ''
-  const checkpoints = providerSettings.checkpointsEnabled && usesRelayContext(task)
   if (task.checkpointAfterCompact) {
     checkpointContinuations.set(task.id, task.checkpointAfterCompact)
     // The handoff already includes this task's checkpoint after an agent switch.
-    if (checkpoints && !task.handoffPending && !instructionsReload) prefix += checkpointContinuation(projectPath, task.id)
+    if (providerSettings.checkpointsEnabled && !task.handoffPending && !instructionsReload) prefix += checkpointContinuation(projectPath, task.id)
   }
   if (task.handoffPending || instructionsReload) {
     const since = instructionsReload ? 0 : task.handoffPending?.sinceSequence ?? 0
@@ -229,7 +224,7 @@ const prepareAgentPrompt = (task: typeof tasks[number], projectPath: string, mes
     prefix += buildHandoff({ from: task.handoffPending?.from ?? task.agent, to: task.agent, projectPath, taskId: task.id, events: taskEvents, instructionsReload })
     task.handoffPending = undefined
   }
-  if (checkpoints && !task.checkpointSession) {
+  if (providerSettings.checkpointsEnabled && !task.checkpointSession) {
     prefix += checkpointRule(projectPath, task.id)
     if (!task.checkpointAfterCompact) task.checkpointSession = true
   }
@@ -239,7 +234,7 @@ const prepareAgentPrompt = (task: typeof tasks[number], projectPath: string, mes
 
 /** Prepends the one-time memory note when this task's session predates shared memory. */
 const withMemoryPrimer = (task: typeof tasks[number], projectPath: string, prompt: string) => {
-  if (!usesRelayContext(task) || !readMemorySettings(projectPath).enabled || task.memorySession === memoryDirectory(projectPath)) return prompt
+  if (!readMemorySettings(projectPath).enabled || task.memorySession === memoryDirectory(projectPath)) return prompt
   const primer = memoryPrimer(task.agent, projectPath)
   addMemoryTokens(task, 'injected', primer)
   task.memorySession = memoryDirectory(projectPath)
@@ -633,7 +628,7 @@ const restoreCodexTurn = async (task: typeof tasks[number], projectPath: string,
   const priorEvents = events.filter(event => event.taskId === task.id && event.sequence < currentEvent.sequence)
   const recovery = buildRecoveryContext(projectPath, priorEvents, !selectedHistory.some(message => message.role === 'user'))
   const instructionSnapshot = readProjectInstructionSnapshot(projectPath)
-  const restoredThreadId = await codex.startThread(projectPath, codexThreadOptions({ model: task.model, harness: task.harness }, projectPath, task))
+  const restoredThreadId = await codex.startThread(projectPath, codexThreadOptions({ model: task.model }, projectPath, task))
   if (reloadToken && projectInstructionReloads.get(task.id) !== reloadToken) return
   if (items.length) await codex.injectItems(restoredThreadId, items)
   if (reloadToken && projectInstructionReloads.get(task.id) !== reloadToken) return
@@ -1040,10 +1035,8 @@ const startClaudeTurn = (task: typeof tasks[number], prompt: string, projectPath
   currentClaudeRuns.set(task.id, runToken)
   activeCodexTasks.add(task.id)
   const tools = new Map<string, { name: string; input: Record<string, unknown> }>()
-  const relayContext = usesRelayContext(task)
-  const memory = relayContext && readMemorySettings(projectPath).enabled ? { directory: memoryDirectory(projectPath), promptAppend: claudeMemoryPromptAppend } : undefined
-  const writableDirectories = relayContext && providerSettings.checkpointsEnabled ? [checkpointDirectory(projectPath)] : []
-  const harness = claudeHarnessOptions(task.harness)
+  const memory = readMemorySettings(projectPath).enabled ? { directory: memoryDirectory(projectPath), promptAppend: claudeMemoryPromptAppend } : undefined
+  const writableDirectories = providerSettings.checkpointsEnabled ? [checkpointDirectory(projectPath)] : []
   const resume = reloadToken ? undefined : task.remoteSessionId
   if (memory && !resume) {
     addMemoryTokens(task, 'injected', `${claudeMemoryPromptAppend}\n${readMemoryIndex(projectPath)}`)
@@ -1052,7 +1045,7 @@ const startClaudeTurn = (task: typeof tasks[number], prompt: string, projectPath
   const turnPrompt = resume && primer ? withMemoryPrimer(task, projectPath, prompt) : prompt
   const instructionSnapshot = resume ? undefined : readProjectInstructionSnapshot(projectPath)
   claude.start(task.id, turnPrompt, {
-    cwd: projectPath, resume, model: turnModelForTask(task), effort: task.reasoningEffort, memory, writableDirectories, ...(harness ? { harness } : {}),
+    cwd: projectPath, resume, model: turnModelForTask(task), effort: task.reasoningEffort, memory, writableDirectories,
     canStart: reloadToken ? () => projectInstructionReloads.get(task.id) === reloadToken : undefined,
   }, {
     onSessionId: sessionId => {
@@ -1167,7 +1160,7 @@ const startCodexTask = (task: typeof tasks[number], prompt: string, projectPath:
   const codex = codexForTask(task)
   const instructionSnapshot = readProjectInstructionSnapshot(projectPath)
   activeCodexTasks.add(task.id)
-  void codex.startThread(projectPath, codexThreadOptions({ model: task.model, harness: task.harness }, projectPath, task))
+  void codex.startThread(projectPath, codexThreadOptions({ model: task.model }, projectPath, task))
     .then(threadId => { rememberModelProvider(task); assignRemoteSession(task, threadId, instructionSnapshot); persist(task.projectId); broadcast({ type: 'task_session_started', taskId: task.id, sessionId: threadId }); return codex.startTurn(threadId, prompt, projectPath, turnModelForTask(task), task.reasoningEffort) })
     .catch(error => failTask(task, error))
 }
@@ -2189,9 +2182,7 @@ app.post('/api/projects/:projectId/tasks', async (request, response) => {
   const agent: AgentName = request.body?.agent === 'Claude' ? 'Claude' : 'Codex'
   const requestedAccountId = typeof request.body?.accountId === 'string' ? request.body.accountId : undefined
   const account = agentAccount(requestedAccountId, agent)
-  const harness = request.body?.harness ?? 'native'
   if (!project) return response.status(404).json({ error: 'Project not found' })
-  if (!isHarnessId(harness)) return response.status(400).json({ error: 'Unknown harness' })
   if (!title) return response.status(400).json({ error: 'Task title is required' })
   if (!account) return response.status(400).json({ error: `${agent} account not found` })
   const modelError = localModelSelectionError(providerSettings, agent, model)
@@ -2201,7 +2192,7 @@ app.post('/api/projects/:projectId/tasks', async (request, response) => {
   }
 
   const now = new Date().toISOString()
-  const task = { id: `task-${randomUUID()}`, projectId: project.id, title, agent, accountId: account.id, ...(model ? { model } : {}), ...(reasoningEffort ? { reasoningEffort } : {}), ...(harness === 'native' ? {} : { harness }), status: 'running' as const, createdAt: now, lastActivityAt: now, executionStartedAt: now, executionDurationMs: 0 }
+  const task = { id: `task-${randomUUID()}`, projectId: project.id, title, agent, accountId: account.id, ...(model ? { model } : {}), ...(reasoningEffort ? { reasoningEffort } : {}), status: 'running' as const, createdAt: now, lastActivityAt: now, executionStartedAt: now, executionDurationMs: 0 }
   tasks.unshift(task)
   appendEvent({ id: `event-${randomUUID()}`, taskId: task.id, type: 'user_message', payload: { text: title }, sequence: 0, createdAt: now })
   startAgentTask(task, prepareAgentPrompt(task, project.path, title), project.path)

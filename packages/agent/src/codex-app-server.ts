@@ -11,22 +11,16 @@ const codexBinary = process.env.CODEX_BIN ?? 'codex'
 export type CodexLaunchOptions = () => { env: NodeJS.ProcessEnv; configOverrides: string[] }
 
 /** Per-thread settings Relay applies on both thread/start and thread/resume, so resumed threads match new ones. */
-export type CodexThreadOptions = { model?: string; modelProvider?: string; developerInstructions?: string; writableRoots?: string[]; withoutMcpServers?: boolean }
+export type CodexThreadOptions = { model?: string; modelProvider?: string; developerInstructions?: string; writableRoots?: string[] }
 
 const appServerModel = (model?: string) => model?.toLowerCase().includes('luna') ? 'gpt-reserve' : model
 
-const threadParams = (options: CodexThreadOptions = {}, disabledMcpServers?: Record<string, { enabled: false }>) => {
-  const config = {
-    ...(options.writableRoots?.length ? { sandbox_workspace_write: { writable_roots: options.writableRoots } } : {}),
-    ...(disabledMcpServers ? { mcp_servers: disabledMcpServers } : {}),
-  }
-  return {
-    ...(options.model ? { model: appServerModel(options.model) } : {}),
-    ...(options.modelProvider ? { modelProvider: options.modelProvider } : {}),
-    ...(options.developerInstructions ? { developerInstructions: options.developerInstructions } : {}),
-    ...(Object.keys(config).length ? { config } : {}),
-  }
-}
+const threadParams = (options: CodexThreadOptions = {}) => ({
+  ...(options.model ? { model: appServerModel(options.model) } : {}),
+  ...(options.modelProvider ? { modelProvider: options.modelProvider } : {}),
+  ...(options.developerInstructions ? { developerInstructions: options.developerInstructions } : {}),
+  ...(options.writableRoots?.length ? { config: { sandbox_workspace_write: { writable_roots: options.writableRoots } } } : {}),
+})
 
 export class CodexAppServer {
   constructor(private readonly launchOptions: CodexLaunchOptions = () => ({ env: process.env, configOverrides: [] })) {}
@@ -119,27 +113,16 @@ export class CodexAppServer {
     })
   }
 
-  /** Every MCP server the user configured for `cwd`, switched off for one thread. */
-  private async disabledMcpServers(cwd: string) {
-    const configured = await this.request('config/read', { cwd })
-    const mcp = (configured.config as { mcp_servers?: Record<string, unknown> } | undefined)?.mcp_servers
-    return Object.fromEntries(Object.keys(mcp ?? {}).map(name => [name, { enabled: false as const }]))
-  }
-
-  private async threadRequest(cwd: string, options?: CodexThreadOptions) {
-    return threadParams(options, options?.withoutMcpServers ? await this.disabledMcpServers(cwd) : undefined)
-  }
-
   async startThread(cwd: string, options?: CodexThreadOptions) {
     await this.ensureStarted()
-    const result = await this.request('thread/start', { cwd, ...await this.threadRequest(cwd, options) })
+    const result = await this.request('thread/start', { cwd, ...threadParams(options) })
     const thread = result.thread as { id?: string } | undefined
     if (!thread?.id) throw new Error('Codex app-server did not return a thread id')
     return thread.id
   }
 
   /** Returns the resume result, including the thread's effective `sandbox` policy. */
-  async resumeThread(threadId: string, cwd: string, options?: CodexThreadOptions) { await this.ensureStarted(); return this.request('thread/resume', { threadId, cwd, ...await this.threadRequest(cwd, options) }) }
+  async resumeThread(threadId: string, cwd: string, options?: CodexThreadOptions) { await this.ensureStarted(); return this.request('thread/resume', { threadId, cwd, ...threadParams(options) }) }
   async injectItems(threadId: string, items: Array<Record<string, unknown>>) { await this.ensureStarted(); await this.request('thread/inject_items', { threadId, items }) }
   async startTurn(threadId: string, text: string, cwd: string, model?: string, effort?: string, sandboxPolicy?: Record<string, unknown>) {
     await this.ensureStarted()

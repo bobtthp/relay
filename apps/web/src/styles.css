@@ -632,7 +632,6 @@ button, input, select, textarea { font-family:var(--font-ui); font-size:var(--ty
 .agent-switch button:disabled:not(.active) { opacity:.5; }
 .agent-switch-banner { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin:8px 0; padding:10px 12px; border:1px solid #5a4630; border-radius:8px; background:#221c14; color:#e9d6b8; font-size:12px; }
 .handoff-tokens { margin-left:8px; color:#8490a0; font-size:11px; }
-.harness-badge { margin-left:6px; padding:1px 6px; border:1px solid #303846; border-radius:4px; color:#a9b4c4; font-size:10px; letter-spacing:.02em; }
 .memory-suggest { border-color:#7865dd; }
 .memory-consolidate-row { display:flex; flex-wrap:wrap; gap:8px; }
 .memory-consolidate-row select { border:1px solid #29313d; border-radius:4px; background:#10151c; color:#d5dbe4; padding:6px 8px; font-size:12px; }

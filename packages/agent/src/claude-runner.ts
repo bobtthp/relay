@@ -131,8 +131,6 @@ export type ClaudeTurnOptions = {
   memory?: { directory: string; promptAppend: string }
   /** Directories outside cwd Claude may edit without an approval prompt (task checkpoints). */
   writableDirectories?: string[]
-  /** A harness other than Claude Code's own: its system prompt and tool list. */
-  harness?: { systemPrompt: string; tools: [] }
 }
 
 const effortLevels = new Set<string>(['low', 'medium', 'high', 'xhigh', 'max'])
@@ -294,7 +292,7 @@ export class ClaudeRunner {
   isActive(taskId: string) { return this.runs.get(taskId)?.busy === true }
 
   async start(taskId: string, prompt: string, options: ClaudeTurnOptions, callbacks: ClaudeTurnCallbacks) {
-    const key = JSON.stringify([options.cwd, options.model, options.effort, options.memory, options.writableDirectories, options.harness, this.environment()])
+    const key = JSON.stringify([options.cwd, options.model, options.effort, options.memory, options.writableDirectories, this.environment()])
     let previous = this.runs.get(taskId)
     // An interrupted turn takes a moment to end; let it, then reuse the process.
     if (previous?.busy && previous.interrupted) await Promise.race([previous.turnEnded, new Promise(resolve => setTimeout(resolve, 15_000))])
@@ -324,9 +322,7 @@ export class ClaudeRunner {
         includePartialMessages: true,
         permissionMode: 'default',
         // The claude_code preset is what enables auto-memory at all.
-        systemPrompt: options.harness?.systemPrompt ?? { type: 'preset', preset: 'claude_code', ...(options.memory ? { append: options.memory.promptAppend } : {}) },
-        // Claude Code's tools and every MCP server from the user's settings and project.
-        ...(options.harness ? { tools: options.harness.tools, mcpServers: {}, strictMcpConfig: true } : {}),
+        systemPrompt: { type: 'preset', preset: 'claude_code', ...(options.memory ? { append: options.memory.promptAppend } : {}) },
         ...(options.writableDirectories?.length ? { additionalDirectories: options.writableDirectories } : {}),
         ...(options.memory || options.writableDirectories?.length ? { settings: {
           ...(options.memory ? { autoMemoryEnabled: true, autoMemoryDirectory: options.memory.directory } : {}),

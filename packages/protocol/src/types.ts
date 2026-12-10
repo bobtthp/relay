@@ -1,8 +1,5 @@
 export type AgentName = 'Codex' | 'Claude'
 
-/** What Relay sends the agent around the model. `native`: the agent's own setup with Relay's context; `lean`: short instructions and no tools. */
-export type HarnessId = 'native' | 'lean'
-
 export type TaskStatus = 'running' | 'completed' | 'failed' | 'interrupted' | 'waiting_for_approval'
 
 export type TokenUsage = {
@@ -95,8 +92,6 @@ export type Task = {
   /** Keep the original transcript available after a rules reload opens a fresh session. */
   projectInstructionHistorySource?: { agent: AgentName; accountId?: string; sessionId: string }
   model?: string
-  /** Chosen when the task starts and kept for its life, across agent switches. Absent means `native`. */
-  harness?: HarnessId
   /** Estimated extra tokens spent on shared project memory: injected context and memory reads/writes. */
   memoryTokens?: { injected: number; tools: number }
   /** Memory directory the agent's session already knows about (set at session start or by a one-time primer). */
