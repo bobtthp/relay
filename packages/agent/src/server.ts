@@ -1,4 +1,5 @@
 import { projectTerminalServer } from './project-terminal.js'
+import { CodexTurnUsage, codexUsageTotal, TURN_USAGE_METHOD, turnUsageText } from './turn-usage.js'
 import express from 'express'
 import { createServer } from 'node:http'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -10,7 +11,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
 import { events, machines, projects, refreshProjects, tasks } from './local-state.js'
-import type { AgentName, PendingApproval, ProjectInstructionSnapshot, SessionEvent } from '../../protocol/src/types.js'
+import type { AgentName, PendingApproval, ProjectInstructionSnapshot, SessionEvent, TokenUsage } from '../../protocol/src/types.js'
 import { CodexAppServer, type RpcId, type RpcMessage } from './codex-app-server.js'
 import { ClaudeRunner, ClaudeUnavailableError, type ClaudeToolRequest } from './claude-runner.js'
 import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk'
@@ -437,6 +438,16 @@ const appendEvent = (event: SessionEvent) => {
   scheduleEventPersist(task?.projectId)
   broadcast({ type: 'session_event', event })
 }
+
+const codexTurnUsage = new CodexTurnUsage()
+const appendTurnUsage = (task: typeof tasks[number], usage: TokenUsage) => appendEvent({
+  id: `event-${randomUUID()}`,
+  taskId: task.id,
+  type: 'assistant_message',
+  payload: { text: turnUsageText(usage), method: TURN_USAGE_METHOD, logType: 'status', progressState: 'completed', tokenUsage: usage },
+  sequence: 0,
+  createdAt: new Date().toISOString(),
+})
 
 const resumeTaskTimer = (task: typeof tasks[number], at = new Date()) => {
   if (task.executionStartedAt) return
@@ -1092,6 +1103,7 @@ const startClaudeTurn = (task: typeof tasks[number], prompt: string, projectPath
         outputTokens: previous.outputTokens + usage.outputTokens,
         totalTokens: previous.totalTokens + usage.totalTokens,
       } : usage
+      if (usage.totalTokens > 0) appendTurnUsage(task, usage)
     },
     onCompacted: (preTokens, postTokens) => {
       if (task.agent !== 'Claude' || currentClaudeRuns.get(task.id) !== runToken) return
@@ -1243,6 +1255,15 @@ function handleCodexNotification(accountId: string, message: RpcMessage) {
     if (itemId) fileChangePreviews.delete(`${threadId}:${itemId}`)
   }
   const turn = asRecord(params.turn)
+  if (message.method === 'thread/tokenUsage/updated' && threadId) {
+    const total = codexUsageTotal(params)
+    if (total) codexTurnUsage.update(threadId, total)
+  }
+  if (message.method === 'turn/started' && threadId) codexTurnUsage.start(threadId, () => readCodexSessionTokenUsage(threadId, codexHomeForTask(task)))
+  if (message.method === 'turn/completed' && threadId) {
+    const usage = codexTurnUsage.finish(threadId)
+    if (usage) appendTurnUsage(task, usage)
+  }
   if (message.method === 'turn/started' && typeof turn?.id === 'string') { task.activeTurnId = turn.id; resumeTaskTimer(task); persist(task.projectId) }
   if (message.method === 'turn/completed') {
     const turnError = asRecord(turn?.error)

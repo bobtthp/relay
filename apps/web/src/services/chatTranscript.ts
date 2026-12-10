@@ -1,3 +1,5 @@
+export type TokenUsage = { inputTokens: number; cachedInputTokens: number; outputTokens: number; totalTokens: number }
+
 export type TranscriptMessage = {
   id?: string
   taskId?: string
@@ -11,7 +13,11 @@ export type TranscriptMessage = {
   progressState?: 'running' | 'completed'
   /** The agent that produced this message; a task can switch agents mid-way. */
   agent?: 'Codex' | 'Claude'
+  /** On a turn-usage log entry: that turn's tokens. On a reply: the tokens of the turn it ended. */
+  tokenUsage?: TokenUsage
 }
+
+export const TURN_USAGE_METHOD = 'relay/turnUsage'
 
 export function mergeSessionTimeline(history: Array<{ role: 'user' | 'assistant'; text: string }>, events: TranscriptMessage[]): TranscriptMessage[] {
   if (!events.length) return history
@@ -42,6 +48,27 @@ export function mergeSessionTimeline(history: Array<{ role: 'user' | 'assistant'
   // Keep every captured event: after an agent switch the current session's
   // history starts mid-task, and earlier turns exist only in Relay's events.
   return [...history.slice(0, firstHistoryMatch), ...events]
+}
+
+/**
+ * The conversation without execution logs, each turn's token usage moved onto
+ * the last reply before it. A turn with no reply of its own keeps no figure.
+ */
+export function chatMessagesWithUsage(messages: TranscriptMessage[]): TranscriptMessage[] {
+  const chat: TranscriptMessage[] = []
+  let lastReply: number | undefined
+  for (const message of messages) {
+    if (message.method === TURN_USAGE_METHOD) {
+      if (message.tokenUsage && lastReply !== undefined && chat[lastReply].taskId === message.taskId) chat[lastReply] = { ...chat[lastReply], tokenUsage: message.tokenUsage }
+      lastReply = undefined
+      continue
+    }
+    if (isExecutionLog(message)) continue
+    if (message.role === 'user') lastReply = undefined
+    chat.push(message)
+    if (message.role === 'assistant') lastReply = chat.length - 1
+  }
+  return chat
 }
 
 export const isExecutionLog = (message: TranscriptMessage) => message.role === 'progress' || message.logType != null

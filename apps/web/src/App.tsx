@@ -10,7 +10,7 @@ import { MemoryPanel } from './MemoryPanel'
 import { ProjectImagesPanel } from './ProjectImagesPanel'
 import { AgentSettingsPage } from './AgentSettingsPage'
 import { AgentRequestError, apiAgentService, getTaskProjectInstructionContent, getTaskProjectInstructions, getTaskTokenUsage, listAgentAccounts, listClaudeModels, listCodexModels, listTaskEvents, listTaskHistory, requestTaskProjectInstructionReload, type AgentAccount, type CodexModel } from './services/apiAgentService'
-import { isExecutionLog, isFinalAssistantMessage, isStreamingDelta, mergeEventSnapshots, mergeSessionTimeline, type TranscriptMessage } from './services/chatTranscript'
+import { chatMessagesWithUsage, isExecutionLog, isFinalAssistantMessage, isStreamingDelta, mergeEventSnapshots, mergeSessionTimeline, type TokenUsage, type TranscriptMessage } from './services/chatTranscript'
 import { type AgentName, type Task } from './services/agentService'
 import { authenticatedFetch, getRelayAccessToken } from './services/auth'
 import type { PendingApproval, ProjectInstructionContent, ProjectInstructionFile, ProjectInstructionStatus } from '../../../packages/protocol/src/types.js'
@@ -136,8 +136,16 @@ const ChatMessage = memo(function ChatMessage({ message, agent, language }: { me
     : copyState === 'failed'
       ? (language === 'zh' ? '复制失败' : 'Copy failed')
       : (language === 'zh' ? '复制回复' : 'Copy response')
-  return <div className={`preview-event session-message ${message.role}`}><div className="event-marker"><MessageSquare size={14} /></div><div><strong>{message.role === 'user' ? 'You' : message.agent ?? agent}{message.createdAt && <span className="event-time">{formatTime(message.createdAt)}</span>}</strong><div className="markdown-output message-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.text}</ReactMarkdown></div>{message.role === 'assistant' && <div className="assistant-message-actions"><button className={`copy-reply-btn${copyState === 'copied' ? ' copied' : ''}${copyState === 'failed' ? ' failed' : ''}`} onClick={() => void copyReply()} aria-label={buttonLabel} title={buttonLabel}>{copyState === 'copied' ? <Check size={13} /> : <Copy size={13} />}<span>{buttonLabel}</span></button></div>}</div></div>
-}, (previous, next) => previous.agent === next.agent && previous.message.agent === next.message.agent && previous.language === next.language && previous.message.id === next.message.id && previous.message.role === next.message.role && previous.message.text === next.message.text && previous.message.createdAt === next.message.createdAt)
+  return <div className={`preview-event session-message ${message.role}`}><div className="event-marker"><MessageSquare size={14} /></div><div><strong>{message.role === 'user' ? 'You' : message.agent ?? agent}{message.createdAt && <span className="event-time">{formatTime(message.createdAt)}</span>}</strong><div className="markdown-output message-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.text}</ReactMarkdown></div>{message.role === 'assistant' && <div className="assistant-message-actions">{message.tokenUsage && <TurnUsage usage={message.tokenUsage} language={language} />}<button className={`copy-reply-btn${copyState === 'copied' ? ' copied' : ''}${copyState === 'failed' ? ' failed' : ''}`} onClick={() => void copyReply()} aria-label={buttonLabel} title={buttonLabel}>{copyState === 'copied' ? <Check size={13} /> : <Copy size={13} />}<span>{buttonLabel}</span></button></div>}</div></div>
+}, (previous, next) => previous.agent === next.agent && previous.message.agent === next.message.agent && previous.language === next.language && previous.message.id === next.message.id && previous.message.role === next.message.role && previous.message.text === next.message.text && previous.message.createdAt === next.message.createdAt && previous.message.tokenUsage === next.message.tokenUsage)
+
+function TurnUsage({ usage, language }: { usage: TokenUsage; language: 'en' | 'zh' }) {
+  const number = (value: number) => value.toLocaleString(language === 'zh' ? 'zh-CN' : 'en-US')
+  const detail = language === 'zh'
+    ? `输入 ${number(usage.inputTokens)}（缓存 ${number(usage.cachedInputTokens)}）· 输出 ${number(usage.outputTokens)}`
+    : `${number(usage.inputTokens)} input (${number(usage.cachedInputTokens)} cached) · ${number(usage.outputTokens)} output`
+  return <span className="turn-usage" title={detail}>{language === 'zh' ? `本轮 ${number(usage.totalTokens)} tokens` : `${number(usage.totalTokens)} tokens this turn`}<span className="turn-usage-detail"> · {detail}</span></span>
+}
 
 const ChatTranscript = memo(function ChatTranscript({ messages, agent, language, hasOlder, loadingOlder, onLoadOlder }: { messages: TranscriptMessage[]; agent: AgentName; language: 'en' | 'zh'; hasOlder: boolean; loadingOlder: boolean; onLoadOlder: () => void }) {
   const transcriptRef = useRef<HTMLDivElement>(null)
@@ -1039,6 +1047,7 @@ function App() {
             code?: string
             model?: string
             agent?: AgentName
+            tokenUsage?: TokenUsage
           }
         }
       }
@@ -1090,7 +1099,7 @@ function App() {
               ? exhaustedModel.toLowerCase().includes('luna') ? 'Luna 额度已用完，请等待额度重置或切换到其他可用模型。' : `模型 ${exhaustedModel || '当前模型'} 的额度已用完，请切换到 Luna 或等待额度重置。`
               : text
             : text)
-          if (text) queueLiveEvent({ id: message.event.id, taskId: message.event.taskId, text, method, itemId, createdAt: message.event.createdAt, role, agent: message.event.payload?.agent, eventType: message.event.type, logType, progressState: message.event.payload?.progressState })
+          if (text) queueLiveEvent({ id: message.event.id, taskId: message.event.taskId, text, method, itemId, createdAt: message.event.createdAt, role, agent: message.event.payload?.agent, eventType: message.event.type, logType, progressState: message.event.payload?.progressState, ...(message.event.payload?.tokenUsage ? { tokenUsage: message.event.payload.tokenUsage } : {}) })
       } catch { /* Ignore non-JSON socket messages. */ }
       }
     }
@@ -1533,7 +1542,7 @@ function App() {
   // Keep older Codex-only turns, then use timestamped Relay events from the
   // first shared user message onward. This avoids both losing history and
   // appending duplicated older assistant replies at the end.
-  const chatMessages = useMemo(() => mergeSessionTimeline(sessionHistory, activeLiveEvents).filter(message => !isExecutionLog(message)).slice(-visibleChatCount), [sessionHistory, activeLiveEvents, visibleChatCount])
+  const chatMessages = useMemo(() => chatMessagesWithUsage(mergeSessionTimeline(sessionHistory, activeLiveEvents)).slice(-visibleChatCount), [sessionHistory, activeLiveEvents, visibleChatCount])
   const selectedTask = tasks[activeTask]
   const taskControlProps: TaskControlProps | null = selectedTask ? {
     actions: composerActionsRef,

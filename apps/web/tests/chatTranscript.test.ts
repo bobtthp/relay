@@ -93,3 +93,40 @@ test('turns from before an agent switch stay in the timeline', () => {
   const claudeHistory = [{ role: 'user' as const, text: 'Append step2' }, { role: 'assistant' as const, text: 'Appended step2.' }]
   assert.deepEqual(mergeSessionTimeline(claudeHistory, events).map(message => message.id), ['e1', 'e2', 'e3', 'e4'])
 })
+
+test('shows each turn\'s token usage on the last reply of that turn', async () => {
+  const { chatMessagesWithUsage } = await import('../src/services/chatTranscript.js')
+  const usage = (totalTokens: number) => ({ inputTokens: totalTokens - 10, cachedInputTokens: 0, outputTokens: 10, totalTokens })
+  const turnUsage = (id: string, totalTokens: number) => ({ id, taskId: 'task', role: 'progress' as const, text: 'Turn tokens', method: 'relay/turnUsage', logType: 'status' as const, tokenUsage: usage(totalTokens) })
+  const chat = chatMessagesWithUsage([
+    { id: 'u1', taskId: 'task', role: 'user', text: 'First' },
+    { id: 'a1', taskId: 'task', role: 'assistant', text: 'Looking', method: 'item/agentMessage/delta' },
+    { id: 'tool', taskId: 'task', role: 'progress', text: 'Ran tests', logType: 'command' },
+    { id: 'a2', taskId: 'task', role: 'assistant', text: 'Done', method: 'item/agentMessage/delta' },
+    turnUsage('usage-1', 1_200),
+    { id: 'u2', taskId: 'task', role: 'user', text: 'Second' },
+    // A turn that ended without a reply keeps no figure, and never borrows an earlier reply.
+    turnUsage('usage-2', 300),
+  ])
+  assert.deepEqual(chat.map(message => message.id), ['u1', 'a1', 'a2', 'u2'])
+  assert.equal(chat[1]?.tokenUsage, undefined)
+  assert.equal(chat[2]?.tokenUsage?.totalTokens, 1_200)
+  assert.equal(chat.some(message => message.method === 'relay/turnUsage'), false)
+})
+
+test('keeps turn usage carried by a persisted event', async () => {
+  const items = [
+    { id: 'reply', taskId: 'task-usage', type: 'assistant_message', createdAt: '2026-01-01T00:00:01Z', payload: { text: 'Done', method: 'item/agentMessage/delta', itemId: 'item' } },
+    { id: 'usage', taskId: 'task-usage', type: 'assistant_message', createdAt: '2026-01-01T00:00:02Z', payload: { text: 'Turn tokens: 42 total', method: 'relay/turnUsage', logType: 'status', tokenUsage: { inputTokens: 40, cachedInputTokens: 30, outputTokens: 2, totalTokens: 42 } } },
+  ]
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(JSON.stringify({ items }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  try {
+    const { chatMessagesWithUsage } = await import('../src/services/chatTranscript.js')
+    const chat = chatMessagesWithUsage(await listTaskEvents('task-usage'))
+    assert.equal(chat.length, 1)
+    assert.deepEqual(chat[0]?.tokenUsage, { inputTokens: 40, cachedInputTokens: 30, outputTokens: 2, totalTokens: 42 })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
