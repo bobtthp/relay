@@ -830,9 +830,11 @@ function App() {
   }, [])
 
   useEffect(() => {
+    let cancelled = false
     void authenticatedFetch('/api/projects').then(async response => {
       const body = await response.json() as { items?: Array<{ id: string; name: string; path: string; branch: string; clean: boolean }>; error?: string }
       if (!response.ok) throw new Error(body.error ?? 'Unable to load local projects')
+      if (cancelled) return
       const loadedProjects = body.items ?? []
       setWorkspaceProjects(loadedProjects)
       const rememberedProjectId = sessionStorage.getItem('relay-active-project-id')
@@ -841,11 +843,15 @@ function App() {
       if (!project) { setTasks([]); return }
       sessionStorage.setItem('relay-active-project-id', project.id)
       const loadedTasks = await apiAgentService.listTasks()
+      if (cancelled || sessionStorage.getItem('relay-active-project-id') !== project.id) return
       setTasks(loadedTasks)
       const firstTask = loadedTasks[0]
       if (firstTask?.model) setSelectedModel(firstTask.model)
       if (firstTask?.reasoningEffort) setSelectedEffort(firstTask.reasoningEffort)
-    }).catch(error => notify(error instanceof Error ? error.message : 'Unable to load local projects')).finally(() => setLoading(false))
+    }).catch(error => {
+      if (!cancelled) notify(error instanceof Error ? error.message : 'Unable to load local projects')
+    }).finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
   }, [])
 
   useEffect(() => { localStorage.setItem('relay-reading-size', readingSize) }, [readingSize])

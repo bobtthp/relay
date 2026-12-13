@@ -655,6 +655,10 @@ for (const width of [390, 1600]) {
 
 test('task activity follows live status and respects reduced motion', async ({ page }) => {
   await mockNonEnvironmentApi(page)
+  let taskLoads = 0
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/projects/project-ci/tasks') taskLoads++
+  })
   let update!: (status: string) => void
   await page.routeWebSocket('**/ws', socket => {
     update = status => socket.send(JSON.stringify({ type: 'task_status', taskId: 'task-ci', status }))
@@ -685,4 +689,5 @@ test('task activity follows live status and respects reduced motion', async ({ p
   await expect(bars.first()).toHaveCSS('animation-name', 'none')
   await expect.poll(sweep).toBe('none')
   await expect(badge).toHaveText('Running')
+  expect(taskLoads).toBe(1)
 })
