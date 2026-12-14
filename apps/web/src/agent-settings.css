@@ -1,0 +1,80 @@
+.agent-settings-page { container: preferences / inline-size; }
+.preferences-title { margin-bottom: 24px; padding-bottom: 22px; border-bottom: 1px solid var(--line); }
+.preferences-title h1 { margin: 0; font-size: 25px; letter-spacing: -.02em; }
+.agent-settings-page p { margin: 0; font-size: 13px; line-height: 1.7; color: #a3adc1; overflow-wrap: anywhere; }
+.preferences-title p { margin-top: 6px; }
+.preferences-layout { display: grid; grid-template-columns: 184px minmax(0, 1fr); gap: 32px; align-items: start; }
+.preferences-nav, .preferences-pane:not([hidden]), .preference-card { display: grid; gap: 14px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.preferences-nav { gap: 5px; position: sticky; top: 86px; }
+.preferences-nav button { display: flex; gap: 12px; align-items: center; color: #abb6ca; background: transparent; padding: 13px; border-radius: 9px; font-size: 14px; }
+.preferences-nav button:hover { background: var(--panel-2); }
+.preferences-nav [aria-current] { background: #282341; color: #c8baff; }
+.preferences-select { display: none; }
+.preferences-heading, .profile-line, .profile-name, .preference-actions, .profile-details, .preference-switch, .preference-card h3, .preference-card > summary {
+  display: flex; align-items: center; gap: 10px;
+}
+.preferences-heading, .preference-switch { justify-content: space-between; }
+.preferences-pane h2 { margin: 0; font-size: 19px; line-height: 38px; }
+.preference-card { border: 1px solid var(--line); background: var(--panel); border-radius: 13px; padding: 20px; }
+.preference-card h3, .preference-switch { margin: 0; font-size: 15px; font-weight: 600; }
+.preference-card > summary { list-style: none; cursor: pointer; font-size: 15px; }
+.preference-card > summary::-webkit-details-marker { display: none; }
+.preference-card > summary strong { margin-right: auto; overflow-wrap: anywhere; }
+.preference-card > summary svg { color: var(--violet); flex: none; }
+.preference-card[open] > summary svg:last-child { transform: rotate(180deg); }
+.preference-card small { padding: 3px 8px; border-radius: 6px; font-size: 12px; color: #afb9ce; background: #222939; white-space: nowrap; font-weight: 400; }
+.preference-card .configured { color: var(--green); background: #17312d; }
+.preferences-pane button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; justify-self: start; }
+.preferences-pane button:disabled { opacity: .55; }
+.preference-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; }
+.preference-form label { display: grid; gap: 7px; color: #c0cadb; font-size: 13px; }
+.preference-form > :is(.full, p, button, details, .preference-actions) { grid-column: 1 / -1; }
+.preference-form > button { justify-self: end; }
+.preference-form :is(input,select), .preferences-select, .skill-search input {
+  min-width: 0; width: 100%; background: #0e121b; color: var(--text); border: 1px solid #343c50; border-radius: 8px; padding: 10px 12px; min-height: 40px;
+}
+.agent-settings-page :is(input, select):focus-visible { outline: 2px solid var(--violet); }
+.preference-actions, .profile-details { flex-wrap: wrap; }
+.preference-actions .primary-btn { margin-left: auto; }
+.preference-danger { color: #faabb1; background: none; }
+.advanced-options summary { cursor: pointer; color: var(--violet); }
+.advanced-options[open] summary { margin-bottom: 14px; }
+.preference-switch { cursor: pointer; }
+.preference-switch input { flex: none; width: 20px; height: 20px; accent-color: var(--accent); cursor: pointer; }
+.preference-switch input:disabled { cursor: not-allowed; }
+.profile-group { padding: 0; gap: 0; }
+.profile-group > h3, .profile-group > p, .profile-row { padding: 15px 18px; }
+.profile-row { border-top: 1px solid var(--line); }
+.profile-name { flex: 1; min-width: 0; flex-wrap: wrap; }
+.profile-name strong { font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+.profile-line button { border-radius: 7px; color: #abb5c8; background: transparent; font-size: 12px; }
+.profile-line button:hover, .profile-line button[aria-expanded=true] { background: #242a39; color: white; }
+.profile-line .profile-select { padding: 6px 10px; background: #1a2030; }
+.profile-line .profile-select[aria-pressed=true] { color: #c6baff; background: #2c2549; }
+.profile-details, .profile-usage, .preference-notice { margin-top: 12px; padding: 12px; background: #0d111b; border-radius: 8px; font-size: 12px; color: #aebacc; overflow-wrap: anywhere; }
+.profile-details code { flex: 1 0 100%; }
+.quota-meter { display: grid; grid-template-columns: 22px minmax(60px, 1fr) 2fr; gap: 10px; align-items: center; line-height: 1.65; }
+.quota-meter + .quota-meter { margin-top: 8px; }
+.quota-meter progress { width: 100%; accent-color: var(--green); }
+.skill-search { position: relative; }
+.skill-search svg { position: absolute; top: 12px; left: 12px; color: var(--muted); }
+.skill-search input { padding-left: 38px; }
+.preference-card pre { max-height: 45dvh; overflow: auto; color: #c5ccdf; margin: 0; padding: 14px; border-radius: 8px; background: var(--bg); font: 13px/1.65 var(--font-code); white-space: pre-wrap; overflow-wrap: anywhere; }
+@container preferences (max-width: 780px) {
+  .preferences-nav { display: none; }
+  .preferences-select { display: block; }
+  .preferences-layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .preferences-title { margin-bottom: 16px; padding-bottom: 16px; }
+}
+@container preferences (max-width: 560px) {
+  .preference-form { grid-template-columns: minmax(0, 1fr); }
+  .preference-form :is(input,select), .preferences-select, .skill-search input { font-size: 16px; }
+  .preference-card:not(.profile-group), .profile-row, .profile-group > h3 { padding: 14px; }
+  .profile-line { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; }
+  .profile-name { grid-column: 1 / 3; }
+  .profile-line .icon-btn { grid-column: 3; grid-row: 1; }
+  .profile-line .profile-select { grid-column: 2 / 4; justify-self: end; }
+  .quota-meter { grid-template-columns: 22px 1fr; }
+  .quota-meter span { grid-column: 1 / -1; }
+  .preferences-pane button { min-height: 40px; }
+}

@@ -48,15 +48,21 @@ export function MemoryPanel({ projectId, projectName, language, reloadKey, notif
   const [busy, setBusy] = useState(false)
   const [consolidationAgent, setConsolidationAgent] = useState<'Claude' | 'Codex'>('Claude')
 
-  const load = useCallback(() => {
-    void request<MemoryState>(base).then(next => {
+  const [refresh, setRefresh] = useState(0)
+  const load = () => setRefresh(current => current + 1)
+  useEffect(() => {
+    // A write and its WebSocket notification can trigger overlapping refreshes.
+    const controller = new AbortController()
+    const { signal } = controller
+    void request<MemoryState>(base, { signal }).then(next => {
+      if (signal.aborted) return
       setState(next)
       if (!next.claudeImport.imported) setImportSelection(new Set(next.claudeImport.files.map(file => file.file)))
-    }).catch(error => notify(error instanceof Error ? error.message : 'Unable to load memory'))
-    void request<{ items: AuditRecord[] }>(`${base}/audit?limit=50`).then(body => setAudit(body.items)).catch(() => undefined)
-    void request<MemoryUsage>(`${base}/usage`).then(setUsage).catch(() => undefined)
-  }, [base, notify])
-  useEffect(() => { load() }, [load, reloadKey])
+    }).catch(error => { if (!signal.aborted) notify(error instanceof Error ? error.message : 'Unable to load memory') })
+    void request<{ items: AuditRecord[] }>(`${base}/audit?limit=50`, { signal }).then(body => { if (!signal.aborted) setAudit(body.items) }).catch(() => undefined)
+    void request<MemoryUsage>(`${base}/usage`, { signal }).then(next => { if (!signal.aborted) setUsage(next) }).catch(() => undefined)
+    return () => controller.abort()
+  }, [base, notify, reloadKey, refresh])
 
   const run = (action: () => Promise<unknown>, done: string) => {
     setBusy(true)
@@ -94,7 +100,7 @@ export function MemoryPanel({ projectId, projectName, language, reloadKey, notif
     <div className="content-header"><div className="breadcrumbs"><span className="muted">{projectName}</span><ChevronRight size={14} /><strong>{zh ? '共享记忆' : 'Shared memory'}</strong></div><button className="secondary-btn" onClick={load}><RefreshCw size={14} /> {zh ? '刷新' : 'Refresh'}</button></div>
     <section className="memory-hero">
       <label className="sound-toggle memory-toggle"><input type="checkbox" checked={state.enabled} disabled={busy} onChange={event => toggle(event.target.checked)} /><span>{zh ? '本项目开启共享记忆' : 'Shared memory for this project'}</span></label>
-      <p className="memory-help">{zh ? 'Codex 和 Claude 共用一份长期记忆。Claude 的自动记忆会写到这里；Codex 只在会话开始和恢复时读取索引，需要时再读单条记忆。关闭后两边恢复各自原来的行为。' : 'Codex and Claude share one long-term memory. Claude’s auto-memory writes here; Codex receives the index when a session starts or resumes and reads entries on demand. When off, both keep their own behavior.'}</p>
+      <p className="memory-help">{zh ? 'Codex 和 Claude 共用一份长期记忆。Claude 的自动记忆会写到这里；Codex 在新会话或旧会话首次启用共享记忆时收到索引，按需读取正文。Relay 按任务相关性选择索引条目，预算约 800 个 Token。已有会话在索引变化时收到简短提醒。' : 'Codex and Claude share one long-term memory. Claude’s auto-memory writes here; Codex receives the index in new sessions or when shared memory first becomes available to an existing session. It reads entries on demand. Relay prioritizes relevant entries within about 800 tokens. Existing sessions receive a short notice when the index changes.'}</p>
       <code className="memory-path">{state.directory}</code>
     </section>
 
@@ -104,7 +110,7 @@ export function MemoryPanel({ projectId, projectName, language, reloadKey, notif
       {claudeImport.files.map(file => <label className="memory-import-row" key={file.file}><input type="checkbox" checked={importSelection.has(file.file)} onChange={event => setImportSelection(current => { const next = new Set(current); if (event.target.checked) next.add(file.file); else next.delete(file.file); return next })} /><span><strong>{file.name}</strong><small>{file.description}</small>{file.conflict && <small className="memory-conflict">{zh ? `同名，将保存为 ${file.target}` : `Name in use; saved as ${file.target}`}</small>}</span></label>)}
       <button className="primary-btn" disabled={busy || importSelection.size === 0} onClick={importClaude}>{zh ? `导入 ${importSelection.size} 条` : `Import ${importSelection.size}`}</button>
     </section>}
-    {state.enabled && state.entries.length >= 2 && <section className={`memory-card ${state.stats.suggestConsolidation ? 'memory-suggest' : ''}`}>
+    {state.enabled && (state.entries.length >= 2 || state.consolidation.pending) && <section className={`memory-card ${state.stats.suggestConsolidation ? 'memory-suggest' : ''}`}>
       <span className="eyebrow">{zh ? '整理记忆' : 'CONSOLIDATE'}</span>
       <p className="memory-help">{zh ? `${state.stats.entries} 条 · 索引 ${(state.stats.indexBytes / 1024).toFixed(1)}KB / ${(state.stats.indexBudget / 1024).toFixed(0)}KB` : `${state.stats.entries} entries · index ${(state.stats.indexBytes / 1024).toFixed(1)}KB of ${(state.stats.indexBudget / 1024).toFixed(0)}KB`}{state.stats.suggestConsolidation ? (zh ? ' · 建议整理' : ' · consolidation recommended') : ''}</p>
       <p className="memory-help">{zh ? `把全部记忆交给 Agent 一次性整理（不使用工具），合并重复、删除过时内容。预计约 ${state.stats.estimatedConsolidationTokens.toLocaleString()} tokens。生成的是建议，确认后才会修改。` : `One tool-less pass over all entries to merge duplicates and drop outdated ones, about ${state.stats.estimatedConsolidationTokens.toLocaleString()} tokens. It produces a proposal; nothing changes until you apply it.`}</p>

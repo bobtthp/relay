@@ -21,8 +21,6 @@ type ApiTask = {
   handoffTokens?: number
 }
 
-const projectId = () => sessionStorage.getItem('relay-active-project-id') ?? ''
-
 /** An API error that keeps the backend's machine-readable `code` (e.g. claude_not_installed). */
 export class AgentRequestError extends Error {
   constructor(message: string, readonly code?: string) { super(message) }
@@ -54,9 +52,9 @@ const toTask = (task: ApiTask): Task => ({
 })
 
 export const apiAgentService: AgentService = {
-  async listTasks() {
-    const response = await authenticatedFetch(`/api/projects/${encodeURIComponent(projectId())}/tasks`)
-    if (!response.ok) throw new Error('Unable to load tasks')
+  async listTasks(projectId) {
+    const response = await authenticatedFetch(`/api/projects/${encodeURIComponent(projectId)}/tasks`)
+    if (!response.ok) throw await requestError(response, 'Unable to load tasks')
     const body = await response.json() as { items: ApiTask[] }
     return body.items.map(toTask)
   },
@@ -74,8 +72,8 @@ export const apiAgentService: AgentService = {
     }
     return toTask(await response.json() as ApiTask)
   },
-  async createTask(agent, title, model, reasoningEffort, accountId) {
-    const response = await authenticatedFetch(`/api/projects/${encodeURIComponent(projectId())}/tasks`, {
+  async createTask(projectId, agent, title, model, reasoningEffort, accountId) {
+    const response = await authenticatedFetch(`/api/projects/${encodeURIComponent(projectId)}/tasks`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ agent, title, model, reasoningEffort, accountId }),
@@ -197,10 +195,14 @@ export async function getSkill(skillName: string): Promise<Skill> {
 }
 
 export async function listTaskEvents(taskId: string) {
-  const response = await authenticatedFetch(`/api/tasks/${taskId}/events`)
+  return (await listTaskEventPage(taskId)).items
+}
+
+export async function listTaskEventPage(taskId: string, before?: number) {
+  const response = await authenticatedFetch(`/api/tasks/${taskId}/events${before == null ? '' : '?before=' + before}`)
   if (!response.ok) throw new Error('Unable to load task events')
-  const body = await response.json() as { items: Array<{ id: string; taskId: string; type?: string; createdAt: string; payload?: { text?: string; raw?: unknown; method?: string; itemId?: string; logType?: 'command' | 'test' | 'warning' | 'error' | 'status' | 'change' | 'tool'; progressState?: 'running' | 'completed'; error?: boolean; stderr?: boolean; agent?: AgentName; tokenUsage?: TokenUsage } }> }
-  return body.items.reduce<Array<{ id: string; taskId: string; text: string; method?: string; itemId?: string; createdAt: string; role: 'user' | 'assistant' | 'progress'; eventType?: string; logType?: 'command' | 'test' | 'warning' | 'error' | 'status' | 'change' | 'tool'; progressState?: 'running' | 'completed'; agent?: AgentName; tokenUsage?: TokenUsage }>>((result, event) => {
+  const body = await response.json() as { nextBefore?: number | null; items: Array<{ id: string; taskId: string; type?: string; createdAt: string; payload?: { text?: string; raw?: unknown; method?: string; itemId?: string; logType?: 'command' | 'test' | 'warning' | 'error' | 'status' | 'change' | 'tool'; progressState?: 'running' | 'completed'; error?: boolean; stderr?: boolean; agent?: AgentName; tokenUsage?: TokenUsage } }> }
+  const items = body.items.reduce<Array<{ id: string; taskId: string; text: string; method?: string; itemId?: string; createdAt: string; role: 'user' | 'assistant' | 'progress'; eventType?: string; logType?: 'command' | 'test' | 'warning' | 'error' | 'status' | 'change' | 'tool'; progressState?: 'running' | 'completed'; agent?: AgentName; tokenUsage?: TokenUsage }>>((result, event) => {
     const text = event.payload?.text ?? (event.payload?.raw ? JSON.stringify(event.payload.raw) : '')
     const method = event.payload?.method
     if (!text) return result
@@ -218,6 +220,7 @@ export async function listTaskEvents(taskId: string) {
     } else result.push({ id: event.id, taskId: event.taskId, text, method, itemId: event.payload?.itemId, createdAt: event.createdAt, role, eventType: event.type, logType, progressState: event.payload?.progressState, agent: event.payload?.agent, ...(event.payload?.tokenUsage ? { tokenUsage: event.payload.tokenUsage } : {}) })
     return result
   }, [])
+  return { items, nextBefore: body.nextBefore ?? null }
 }
 
 export async function listTaskHistory(taskId: string, before?: string) {

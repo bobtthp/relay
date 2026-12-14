@@ -29,7 +29,7 @@ test('parses Claude frontmatter with a nested metadata block and round-trips it'
 test('the index is bounded no matter how many entries exist', () => {
   const entries = Array.from({ length: 500 }, (_, index) => ({ file: `entry-${index}.md`, name: `entry-${index}`, description: 'x'.repeat(150), revision: String(index), body: '' }))
   const index = memory.buildMemoryIndex(entries)
-  assert.ok(Buffer.byteLength(index) < 17_000)
+  assert.ok(Buffer.byteLength(index) <= 16_000)
   assert.match(index, /more entries; list the memory directory/)
 })
 
@@ -92,8 +92,8 @@ test('consolidation plans are validated, applied with archiving, and refuse stal
   assert.throws(() => memory.parseConsolidationPlan('{"operations":[{"op":"delete","file":"old-port.md"},{"op":"delete","file":"old-port.md"}]}', entries), /more than once/)
   const reply = 'Here you go: {"summary":"Merged test notes; removed the stale port.","operations":[{"op":"merge","sources":["tests-a.md","tests-b.md"],"file":"tests-a.md","name":"test-command","description":"Run npm test before committing","type":"project","body":"Run `npm test` before committing.","reason":"duplicates"},{"op":"delete","file":"old-port.md","reason":"outdated"}]}'
   const plan = memory.parseConsolidationPlan(reply, entries)
-  memory.storeConsolidationProposal(other, { agent: 'Claude', tokens: 123, tokensMeasured: true, ...plan })
-  assert.ok(memory.memoryStats(other).estimatedConsolidationTokens > 0)
+  memory.storeConsolidationProposal(other, entries, { agent: 'Claude', tokens: 123, tokensMeasured: true, ...plan })
+  assert.ok(memory.memoryStats(entries).estimatedConsolidationTokens > 0)
 
   memory.applyConsolidation(other)
   assert.deepEqual(memory.listMemoryEntries(other).map(entry => [entry.file, entry.name]), [['tests-a.md', 'test-command']])
@@ -101,10 +101,55 @@ test('consolidation plans are validated, applied with archiving, and refuse stal
   assert.equal(memory.readConsolidation(other).history[0]?.applied, true)
 
   memory.writeMemoryEntry(other, 'note.md', { name: 'note', description: 'x', body: 'x' })
-  memory.storeConsolidationProposal(other, { agent: 'Codex', tokens: 1, tokensMeasured: false, summary: '', operations: [{ op: 'delete', file: 'note.md', reason: 'test' }] })
+  memory.storeConsolidationProposal(other, memory.listMemoryEntries(other), { agent: 'Codex', tokens: 1, tokensMeasured: false, summary: '', operations: [{ op: 'delete', file: 'note.md', reason: 'test' }] })
   const latest = memory.listMemoryEntries(other).find(entry => entry.file === 'note.md')!
   memory.writeMemoryEntry(other, 'note.md', { name: 'note', description: 'changed', body: 'changed' }, latest.revision)
   assert.throws(() => memory.applyConsolidation(other), memory.MemoryConflictError)
+})
+
+test('the UTF-8 index counts the truncation notice in both limits', () => {
+  for (const description of ['中文'.repeat(80), '']) {
+    const entries = Array.from({ length: 500 }, (_, i) => ({ file: `${i}.md`, name: String(i), description, revision: String(i), body: '' }))
+    const index = memory.buildMemoryIndex(entries)
+    const lines = index.trimEnd().split('\n')
+    assert.ok(Buffer.byteLength(index) <= 16_000)
+    assert.ok(lines.length <= 200)
+    assert.ok(lines.at(-1)?.includes(`${entries.length - lines.length + 1} more entries`))
+  }
+})
+
+test('starting the watcher repairs a stale index without attributing offline edits', () => {
+  const other = path.join(root, 'offline')
+  memory.setMemoryEnabled(other, true)
+  fs.writeFileSync(path.join(memory.memoryDirectory(other), 'offline.md'), '# Offline edit')
+  const watcher = new memory.MemoryWatcher(() => new Set(), () => {})
+  try {
+    watcher.watch(other)
+    assert.match(memory.readMemoryIndex(other), /offline.md/)
+    assert.deepEqual(memory.readMemoryAudit(other), [])
+  } finally { watcher.stopAll() }
+})
+
+test('consolidation cannot delete an entry edited while the agent was generating the proposal', () => {
+  const other = path.join(root, 'concurrent')
+  memory.setMemoryEnabled(other, true)
+  const original = memory.writeMemoryEntry(other, 'note.md', { name: 'note', description: 'old', body: 'old' })
+  const entries = memory.listMemoryEntries(other)
+  const edited = memory.writeMemoryEntry(other, 'note.md', { name: 'note', description: 'new', body: 'new' }, original.revision)
+  memory.storeConsolidationProposal(other, entries, { agent: 'Codex', tokens: 1, tokensMeasured: false, summary: '', operations: [{ op: 'delete', file: 'note.md', reason: 'test' }] })
+  assert.throws(() => memory.applyConsolidation(other), memory.MemoryConflictError)
+  assert.equal(memory.listMemoryEntries(other)[0]?.revision, edited.revision)
+})
+
+test('relevant entries beyond the alphabetical index fit a separate prompt budget', () => {
+  const entries = Array.from({ length: 400 }, (_, i) => ({
+    name: i === 399 ? 'sqlite-migration' : 'entry-' + i, description: '数据库'.repeat(30), file: i + '.md', body: 'hidden body', revision: '1',
+  }))
+  const index = memory.selectMemoryIndex(entries, 'fix sqlite migration')
+  assert.ok(memory.estimateTokens(index) <= 800)
+  assert.match(index, /^- \[sqlite-migration/)
+  assert.doesNotMatch(index, /hidden body/)
+  assert.match(index, /More entries/)
 })
 
 test.after(() => fs.rmSync(root, { recursive: true, force: true }))
