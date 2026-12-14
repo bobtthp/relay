@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import { ArrowRight, KeyRound, RefreshCw, ShieldCheck } from 'lucide-react'
 import App from './App'
 import { getRelayAccessToken, saveRelayAccessToken } from './services/auth'
 
@@ -64,17 +65,21 @@ export default function AuthGate() {
 
   return <main className="auth-gate">
     <form className="auth-card" onSubmit={submit}>
-      <span className="eyebrow">RELAY · PRIVATE ACCESS</span>
-      <h1>{isChinese ? '连接到你的 Relay' : 'Connect to your Relay'}</h1>
-      {state === 'unavailable' ? <p>{isChinese ? '无法连接 Relay 服务。请确认服务已启动后刷新页面。' : 'Relay is unavailable. Start the service, then refresh this page.'}</p> : <>
+      <div className="auth-brand"><img src="/relay-mark.svg" width="48" alt="" />Relay</div>
+      <h1>{isChinese ? '连接到工作区' : 'Connect to your workspace'}</h1>
+      {state === 'unavailable' ? <>
+        <p role="alert">{isChinese ? '无法连接 Relay，请确认本机服务已启动。' : 'Relay is unavailable. Check that the local service is running.'}</p>
+        <button type="button" className="primary-btn" onClick={() => window.location.reload()}><RefreshCw size={16} />{isChinese ? '重新连接' : 'Reconnect'}</button>
+      </> : <>
         <p>{isChinese ? '输入这台 Mac 上保存的访问令牌。' : 'Enter the access token stored on your Mac.'}</p>
         <label htmlFor="relay-access-token">{isChinese ? '访问令牌' : 'Access token'}</label>
-        <input id="relay-access-token" type="password" autoComplete="current-password" autoFocus value={token} onChange={event => setToken(event.target.value)} required />
+        <div className="token-input"><KeyRound size={17} /><input id="relay-access-token" placeholder={isChinese ? '粘贴访问令牌' : 'Paste your access token'} type="password" autoComplete="current-password" autoFocus value={token} onChange={event => setToken(event.target.value)} required /></div>
         {error && <p className="auth-error" role="alert">{error}</p>}
-        <button className="primary-btn" type="submit" disabled={submitting}>{submitting ? (isChinese ? '正在验证…' : 'Verifying…') : (isChinese ? '连接' : 'Connect')}</button>
-        <p className="auth-hint">{isChinese ? '在 Mac 终端运行 `cat ~/.relay-web/auth-token` 查看令牌。请勿分享令牌。' : 'On your Mac, run `cat ~/.relay-web/auth-token` to view the token. Keep it private.'}</p>
+        <button className="primary-btn" type="submit" disabled={submitting}>{submitting ? (isChinese ? '正在验证…' : 'Verifying…') : (isChinese ? '连接' : 'Connect')}<ArrowRight size={16} /></button>
+        <p className="auth-hint">{isChinese ? '在 Mac 终端运行以下命令查看令牌，请勿分享。' : 'Run this in Terminal on your Mac. Keep the token private.'}
+          <code>cat ~/.relay-web/auth-token</code></p>
       </>}
-      <p className="auth-warning">{isChinese ? '仅在可信的局域网中使用。不要将 3000 端口转发到公网。' : 'Use only on a trusted local network. Do not expose port 3000 to the public internet.'}</p>
+      <p className="auth-warning"><ShieldCheck size={17} />{isChinese ? '仅在可信的局域网中使用。不要将 3000 端口转发到公网。' : 'Use only on a trusted local network. Do not expose port 3000 to the public internet.'}</p>
     </form>
   </main>
 }

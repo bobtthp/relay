@@ -70,6 +70,7 @@ test.beforeAll(async () => {
     ...process.env,
     PORT: String(backendPort),
     RELAY_HOST: '127.0.0.1',
+    RELAY_WEB_TERMINAL: '0',
     RELAY_AGENT_URL: backendUrl,
     RELAY_DATA_DIR: dataDirectory,
     npm_config_prefix: installPrefix,
@@ -308,6 +309,30 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
 })
 
+test('Agent settings stays clickable above a long project list', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await mockNonEnvironmentApi(page)
+  const items = Array.from({ length: 18 }, (_, i) => ({
+    id: i ? 'project-' + i : 'project-ci', name: 'Project ' + i, path: tempDir + '/' + i, branch: 'main', clean: true,
+  }))
+  await page.route('**/api/projects', route => route.fulfill({ json: { items } }))
+  await page.goto(appUrl)
+  const projects = page.locator('.sidebar .project-row')
+  await expect(projects).toHaveCount(items.length)
+  const settings = page.locator('.side-nav-settings button')
+  await expect(settings).toBeInViewport()
+  // Check both ends of the button, including where project actions normally sit.
+  for (const scrollTop of [0, 100, 250]) {
+    await page.locator('.sidebar').evaluate((sidebar, top) => { sidebar.scrollTop = top }, scrollTop)
+    expect(await settings.evaluate(button => {
+      const { left, right, top, height } = button.getBoundingClientRect()
+      return [left + 20, right - 20].every(x => button.contains(document.elementFromPoint(x, top + height / 2)))
+    })).toBe(true)
+  }
+  await settings.click()
+  await expect(page.locator('.agent-settings-page')).toBeVisible()
+})
+
 test('mobile task model settings are compact until expanded', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await mockNonEnvironmentApi(page)
@@ -421,8 +446,9 @@ test('adds reusable named agent accounts from local settings', async ({ page }) 
   await page.getByRole('button', { name: 'Agent settings' }).click()
   const settings = page.locator('.agent-settings-page')
   await expect(settings.getByRole('heading', { name: 'Agent settings' })).toBeVisible()
-  await settings.getByLabel('Account name').fill('Personal 1')
   await settings.getByRole('button', { name: 'Add account' }).click()
+  await settings.getByLabel('Account name').fill('Personal 1')
+  await settings.getByRole('button', { name: 'Create account' }).click()
   await expect(settings.getByText('Personal 1', { exact: true })).toBeVisible()
   await expect(settings.getByRole('button', { name: 'Copy Personal 1 login command' })).toBeVisible()
 })
@@ -431,12 +457,14 @@ test('configures a custom remote model provider from Agent settings', async ({ p
   await mockNonEnvironmentApi(page)
   await page.goto(appUrl)
   await page.getByRole('button', { name: 'Agent settings' }).click()
+  await page.getByRole('button', { name: 'Model providers' }).click()
   await page.locator('summary').filter({ hasText: 'Custom model provider' }).click()
   await page.getByLabel('Name', { exact: true }).fill('Ollama')
   await page.getByLabel('Base URL').fill('https://models.example.com/v1')
   await page.getByLabel('Model ID').fill('qwen2.5-coder:7b')
   await page.getByRole('button', { name: 'Save provider' }).click()
   await expect(page.getByText('Configured Ollama · qwen2.5-coder:7b')).toBeVisible()
+  await page.getByRole('button', { name: 'Automation', exact: true }).click()
   const delegation = page.getByLabel('Delegate pre-commit regression to this provider')
   await delegation.check()
   await expect(delegation).toBeChecked()
@@ -456,7 +484,7 @@ test('Claude context settings validate, persist, reload and clear through the re
   }
   await page.goto(appUrl)
   await page.getByRole('button', { name: 'Agent settings', exact: true }).click()
-  await page.locator('summary').filter({ hasText: 'Custom model provider' }).click()
+  await page.getByRole('button', { name: 'Context', exact: true }).click()
   const windowInput = page.getByLabel('Claude context window (tokens)', { exact: true })
   const percentInput = page.getByLabel('Auto-compaction percentage (%)', { exact: true })
   await expect(windowInput).toBeVisible()
@@ -469,7 +497,7 @@ test('Claude context settings validate, persist, reload and clear through the re
   expect(await (await request.get(endpoint)).json()).toMatchObject({ claudeContextWindow: 65536, claudeAutoCompactPercent: 50 })
   await page.reload()
   await page.getByRole('button', { name: 'Agent settings', exact: true }).click()
-  await page.locator('summary').filter({ hasText: 'Custom model provider' }).click()
+  await page.getByRole('button', { name: 'Context', exact: true }).click()
   await expect(windowInput).toHaveValue('65536')
   await expect(percentInput).toHaveValue('50')
   // Updating another setting must preserve both overrides.
@@ -481,4 +509,185 @@ test('Claude context settings validate, persist, reload and clear through the re
   await page.getByRole('button', { name: 'Save Claude context settings', exact: true }).click()
   expect((await cleared).status()).toBe(200)
   expect(await (await request.get(endpoint)).json()).toMatchObject({ claudeContextWindow: null, claudeAutoCompactPercent: null })
+})
+
+test('search and switch tasks with a compact workspace header', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 720 })
+  await mockNonEnvironmentApi(page)
+  await page.route('**/api/projects/project-ci/tasks', route => route.fulfill({ json: {
+    items: ['A very long task title '.repeat(8), 'Review changes'].map((title, index) => ({
+      id: 'task-' + index, title, agent: 'Codex', status: 'completed',
+    })),
+  } }))
+  await page.goto(appUrl)
+  await expect(page.getByRole('button', { name: 'Open terminal' })).toBeInViewport()
+  await expect(page.getByRole('button', { name: 'History', exact: true })).toBeInViewport()
+  const draft = page.locator('.composer textarea')
+  await draft.fill('Draft for the first task')
+  const trigger = page.locator('.task-picker-trigger')
+  await trigger.click()
+  const search = page.getByPlaceholder('Search tasks')
+  await expect(search).toBeFocused()
+  await search.fill('nothing matches')
+  await expect(page.getByText('No matching tasks')).toBeVisible()
+  await search.fill('review')
+  await search.press('Enter')
+  await expect(trigger).toHaveText('Review changes')
+  await expect(draft).toHaveValue('')
+  await expect(page.getByRole('button', { name: 'Send message' })).toBeInViewport()
+  await trigger.click()
+  await expect(search).toHaveValue('')
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
+  await trigger.click()
+  await search.fill('long task')
+  await search.press('Enter')
+  await expect(draft).toHaveValue('Draft for the first task')
+})
+
+test('mobile Agent settings show quota, preserve drafts and filter skills', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockNonEnvironmentApi(page)
+  await page.route('**/api/account/rate-limits**', route => route.fulfill({ json: { rateLimits: { primary: { usedPercent: 34 } } } }))
+  await page.route('**/api/skills', route => route.fulfill({ json: { items: [
+    { name: 'release', description: 'Build notes', content: 'Release checklist' },
+    { name: 'review', description: 'Code review', content: 'Review checklist' },
+  ] } }))
+  await page.goto(appUrl)
+  await page.locator('.sidebar-toggle').click()
+  await page.getByRole('button', { name: 'Agent settings' }).click()
+  await page.getByRole('button', { name: 'View quota' }).first().click()
+  await expect(page.getByRole('progressbar')).toHaveJSProperty('value', 66)
+  await page.route('**/api/account/rate-limits**', route => route.fulfill({ json: {
+    rateLimitsByLimitId: { codex: { primary: null, secondary: { usedPercent: 60 } } },
+  } }))
+  await page.getByRole('button', { name: 'Refresh quota' }).click()
+  await expect(page.getByRole('progressbar')).toHaveJSProperty('value', 40)
+  await expect(page.getByText('7d', { exact: true })).toBeVisible()
+  const sections = page.getByRole('combobox', { name: 'Settings categories' })
+  await sections.selectOption('models')
+  await page.locator('summary').filter({ hasText: 'Custom model provider' }).click()
+  const model = page.getByLabel('Model ID', { exact: true })
+  await model.fill('test-draft')
+  await sections.selectOption('skills')
+  await page.getByLabel('Search skills').fill('notes')
+  await expect(page.getByText('review', { exact: true })).toHaveCount(0)
+  await page.getByText('release', { exact: true }).click()
+  await expect(page.getByText('Release checklist')).toBeVisible()
+  await sections.selectOption('models')
+  await expect(model).toHaveValue('test-draft')
+  await expect(page.getByRole('button', { name: 'Save provider' })).toBeVisible()
+})
+
+test('Codex context limits are saved with the custom provider and shown after reload', async ({ page, request }) => {
+  await mockNonEnvironmentApi(page)
+  await page.route('**/api/settings/providers', route => route.continue())
+  const endpoint = `${backendUrl}/api/settings/providers`
+  await page.goto(appUrl)
+  await page.getByRole('button', { name: 'Agent settings' }).click()
+  await page.getByRole('button', { name: 'Model providers' }).click()
+  await page.locator('summary').filter({ hasText: 'Custom model provider' }).click()
+  await page.getByLabel('Launch agent').selectOption('Codex')
+  await page.getByLabel('Base URL').fill('http://127.0.0.1:11434/v1')
+  await page.getByLabel('Model ID').fill('test-model')
+  await page.getByText('Advanced · Codex context').click()
+  await page.getByLabel('Context window (tokens)', { exact: true }).fill('32768')
+  const threshold = page.getByLabel('Auto-compaction threshold (tokens)')
+  await threshold.fill('32768')
+  expect(await threshold.evaluate(input => input.matches(':invalid'))).toBe(true)
+  await threshold.fill('24576')
+  const saved = page.waitForResponse(response => response.request().method() === 'PUT' && new URL(response.url()).pathname === '/api/settings/providers')
+  await page.getByRole('button', { name: 'Save provider' }).click()
+  expect((await saved).status()).toBe(200)
+  expect(await (await request.get(endpoint)).json()).toMatchObject({
+    localModel: { agent: 'Codex', model: 'test-model', contextWindow: 32768, autoCompactTokenLimit: 24576 },
+  })
+  await page.reload()
+  await page.getByRole('button', { name: 'Agent settings' }).click()
+  await page.getByRole('button', { name: 'Context', exact: true }).click()
+  await expect(page.getByText('Window / threshold · 32768 / 24576')).toBeVisible()
+  expect((await request.put(endpoint, { data: { localModel: null } })).status()).toBe(200)
+})
+
+for (const width of [390, 1600]) {
+  test(`expand and collapse long task drafts at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await mockNonEnvironmentApi(page)
+    await page.route('**/api/tasks/task-ci/history', route => route.fulfill({ json: {
+      items: [{ role: 'assistant', text: 'A long line of task output. '.repeat(240) }],
+    } }))
+    await page.goto(appUrl)
+    const reply = page.locator('.session-message.assistant .message-markdown')
+    await expect(reply).toBeVisible()
+    if (width > 1000) expect((await reply.boundingBox())!.width).toBeGreaterThan(1050)
+    const input = page.locator('.composer textarea')
+    const draft = '请检查这一段内容。\n'.repeat(40)
+    await input.fill(draft)
+    await input.evaluate(node => (node as HTMLTextAreaElement).setSelectionRange(6, 10))
+    await page.getByRole('button', { name: 'Expand input' }).click()
+    await expect(input).toBeFocused()
+    await expect(input).toHaveJSProperty('selectionStart', 6)
+    await expect(input).toHaveJSProperty('selectionEnd', 10)
+    expect((await input.boundingBox())!.height).toBeGreaterThan(300)
+    await expect(page.getByRole('button', { name: 'Send message' })).toBeInViewport({ ratio: 1 })
+    const transcript = page.locator('.chat-transcript')
+    await expect.poll(() => transcript.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeLessThan(2)
+    await input.press('Escape')
+    await expect(input).toHaveValue(draft)
+    expect((await input.boundingBox())!.height).toBeLessThan(100)
+    await transcript.evaluate(node => { node.scrollTop = 0 })
+    await page.getByRole('button', { name: 'Expand input' }).click()
+    await expect(transcript).toHaveJSProperty('scrollTop', 0)
+    await page.getByRole('button', { name: 'Collapse input' }).click()
+    await page.getByRole('button', { name: 'New task' }).click()
+    const modal = page.locator('.modal')
+    const description = modal.getByLabel('Task', { exact: true })
+    await description.fill(draft)
+    await modal.getByRole('button', { name: 'Expand input' }).click()
+    expect((await description.boundingBox())!.height).toBeGreaterThan(400)
+    await expect(modal.getByRole('button', { name: 'Start task' })).toBeInViewport({ ratio: 1 })
+    await modal.getByRole('button', { name: 'Collapse input' }).click()
+    await expect(description).toHaveValue(draft)
+    await expect(modal.getByLabel('Account')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+  })
+}
+
+test('task activity follows live status and respects reduced motion', async ({ page }) => {
+  await mockNonEnvironmentApi(page)
+  let taskLoads = 0
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/projects/project-ci/tasks') taskLoads++
+  })
+  let update!: (status: string) => void
+  await page.routeWebSocket('**/ws', socket => {
+    update = status => socket.send(JSON.stringify({ type: 'task_status', taskId: 'task-ci', status }))
+  })
+  await page.goto(appUrl)
+  const badge = page.locator('.preview-agent .status-badge')
+  const bars = badge.locator('.task-activity i')
+  const sidebar = page.locator('.recent-links .task-activity')
+  await expect(badge).toHaveText('Completed')
+  await expect.poll(() => typeof update).toBe('function')
+  for (const status of ['waiting_for_approval', 'failed', 'interrupted', 'completed']) {
+    update('running')
+    await expect(badge).toHaveText('Running')
+    await expect(sidebar).toBeVisible()
+    await expect(bars.first()).toHaveCSS('animation-name', 'task-wave')
+    update(status)
+    await expect(badge).toHaveClass(new RegExp(status))
+    await expect(page.locator('.task-activity')).toHaveCount(0)
+  }
+  await page.setViewportSize({ width: 360, height: 720 })
+  update('running')
+  await expect(bars.first()).toBeInViewport()
+  const agentRow = page.locator('.preview-agent')
+  const sweep = () => agentRow.evaluate(node => getComputedStyle(node, '::after').animationName)
+  await expect.poll(sweep).toBe('task-sweep')
+  expect(await agentRow.evaluate(node => node.scrollWidth - node.clientWidth)).toBe(0)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(bars.first()).toHaveCSS('animation-name', 'none')
+  await expect.poll(sweep).toBe('none')
+  await expect(badge).toHaveText('Running')
+  expect(taskLoads).toBe(1)
 })

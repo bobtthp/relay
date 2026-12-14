@@ -4,8 +4,8 @@ import { ProjectFileLink, type FileProject } from './ProjectFileLink'
 import remarkGfm from 'remark-gfm'
 import {
   Archive, Bot, Brain, Check, ChevronDown, ChevronRight, Copy,
-  Code2, FolderGit2, Laptop, Menu, MessageSquare, MoreHorizontal,
-  Images, Maximize2, Minimize2, Plus, Search, Settings, Shrink, Sparkles, Square, TerminalSquare, Trash2, X, Zap,
+  Code2, FolderGit2, Laptop, PanelLeft, MessageSquare, GitBranch, ArrowUp, ListFilter, ScrollText,
+  Images, Maximize2, Minimize2, Plus, Search, Settings, Shrink, Square, TerminalSquare, Trash2, X, Zap,
 } from 'lucide-react'
 import { MemoryPanel } from './MemoryPanel'
 import { ProjectImagesPanel } from './ProjectImagesPanel'
@@ -20,7 +20,7 @@ const ProjectTerminal = lazy(() => import('./ProjectTerminal'))
 
 const copy = {
   en: { workspace: 'WORKSPACE', connected: 'Connected', overview: 'Overview', projects: 'Projects', activity: 'Activity', workspaces: 'WORKSPACES', recentTasks: 'Recent tasks', projectActivity: 'PROJECT ACTIVITY', newTask: 'New task', searchTasks: 'Search tasks', running: 'Running', completed: 'Completed', readingSize: 'READING SIZE', language: 'LANGUAGE', completionSound: 'COMPLETION SOUND', autoApproval: 'Auto-approve eligible requests', autoApprovalHelp: 'Allows commands, reviewed file changes, and current-turn permissions.', autoAcceptDefaultForms: 'Auto-accept forms with defaults', autoAcceptDefaultFormsHelp: 'Submits an MCP form only when every required field has a valid default. Links and Codex questions still need you.', soundEnabled: 'Play when a task finishes', quotaResetSoundEnabled: 'Play when quota resets', soundStyle: 'Sound', chimeSound: 'Chime', bellSound: 'Bell', digitalSound: 'Digital', volume: 'Volume', previewSound: 'Preview sound', task: 'Task', agent: 'Agent', startTask: 'Start task', cancel: 'Cancel', ask: 'Ask', sendHint: 'Enter for new line · Shift + Enter to send', liveOutput: 'LIVE OUTPUT', selectedTask: 'SELECTED TASK' },
-  zh: { workspace: '工作区', connected: '已连接', overview: '概览', projects: '项目', activity: '活动', workspaces: 'WORKSPACES', recentTasks: '最近任务', projectActivity: '项目动态', newTask: '新建任务', searchTasks: '搜索任务', running: '执行中', completed: '已完成', readingSize: '阅读字号', language: '语言', completionSound: '完成提示音', autoApproval: '自动批准可自动处理的请求', autoApprovalHelp: '自动允许命令、可审阅的文件修改和仅本轮权限。', autoAcceptDefaultForms: '自动接受有默认值的表单', autoAcceptDefaultFormsHelp: '仅当所有必填项都有有效默认值时自动提交 MCP 表单；外链和 Codex 提问仍需你处理。', soundEnabled: '任务完成时播放', quotaResetSoundEnabled: '额度重置时播放', soundStyle: '音效', chimeSound: '清脆', bellSound: '铃声', digitalSound: '电子音', volume: '音量', previewSound: '试听提示音', task: '任务', agent: 'Agent', startTask: '新建任务', cancel: '取消', ask: '向', sendHint: 'Enter 换行 · Shift + Enter 发送', liveOutput: '实时输出', selectedTask: '当前任务' },
+  zh: { workspace: '工作区', connected: '已连接', overview: '概览', projects: '项目', activity: '活动', workspaces: '工作区', recentTasks: '最近任务', projectActivity: '项目动态', newTask: '新建任务', searchTasks: '搜索任务', running: '执行中', completed: '已完成', readingSize: '阅读字号', language: '语言', completionSound: '完成提示音', autoApproval: '自动批准可自动处理的请求', autoApprovalHelp: '自动允许命令、可审阅的文件修改和仅本轮权限。', autoAcceptDefaultForms: '自动接受有默认值的表单', autoAcceptDefaultFormsHelp: '仅当所有必填项都有有效默认值时自动提交 MCP 表单；外链和 Codex 提问仍需你处理。', soundEnabled: '任务完成时播放', quotaResetSoundEnabled: '额度重置时播放', soundStyle: '音效', chimeSound: '清脆', bellSound: '铃声', digitalSound: '电子音', volume: '音量', previewSound: '试听提示音', task: '任务', agent: 'Agent', startTask: '新建任务', cancel: '取消', ask: '向', sendHint: 'Enter 换行 · Shift + Enter 发送', liveOutput: '实时输出', selectedTask: '当前任务' },
 } as const
 
 /** No resetsAt: the window has not started yet (Claude, right after a reset). */
@@ -50,11 +50,6 @@ type EnvironmentItem = { id?: 'codex' | 'claude'; label: string; installed: bool
 type CompletionSound = 'chime' | 'bell' | 'digital'
 const CODEX_MODEL_REFRESH_MS = 24 * 60 * 60 * 1_000
 const CHAT_HISTORY_PAGE_SIZE = 10
-
-function truncateTaskTitle(title: string, maxLength = 30) {
-  const characters = Array.from(title)
-  return characters.length > maxLength ? `${characters.slice(0, maxLength).join('')}…` : title
-}
 
 function formatTime(timestamp: string) {
   return new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(timestamp))
@@ -96,8 +91,8 @@ const ExecutionLogPanel = memo(function ExecutionLogPanel({ logs, taskState, lan
                 : (language === 'zh' ? '执行记录' : 'Activity')
 
   return <section className="execution-log-panel">
-    <header className="execution-log-header"><div className="execution-log-title"><span className="execution-log-icon">⌁</span><strong>{language === 'zh' ? '执行日志' : 'Execution log'}</strong><span className="execution-log-count">{logs.length}</span></div><button className="execution-log-collapse" onClick={onCollapse} aria-label={language === 'zh' ? '收起执行日志' : 'Collapse execution logs'} title={language === 'zh' ? '收起日志栏' : 'Collapse log panel'}><ChevronRight size={15} /></button><span className={`execution-log-status ${latest?.logType ?? 'status'}`}>{latestStatus}</span></header>
-    <div className="execution-log-current">{latestLine}</div>
+    <header className="execution-log-header"><div className="execution-log-title"><ScrollText size={15} /><strong>{language === 'zh' ? '执行日志' : 'Execution log'}</strong><span className="execution-log-count">{logs.length}</span></div><button className="execution-log-collapse" onClick={onCollapse} aria-label={language === 'zh' ? '收起执行日志' : 'Collapse execution logs'} title={language === 'zh' ? '收起日志栏' : 'Collapse log panel'}><ChevronRight size={15} /></button><span className={`execution-log-status ${latest?.logType ?? 'status'}`}>{latestStatus}</span></header>
+    {latestLine && <div className="execution-log-current">{latestLine}</div>}
     <div className="execution-log-list" ref={logViewport} onScroll={event => {
       const element = event.currentTarget
       followLatest.current = element.scrollHeight - element.scrollTop - element.clientHeight < 28
@@ -137,7 +132,7 @@ const ChatMessage = memo(function ChatMessage({ message, agent, language, projec
     : copyState === 'failed'
       ? (language === 'zh' ? '复制失败' : 'Copy failed')
       : (language === 'zh' ? '复制回复' : 'Copy response')
-  return <div className={`preview-event session-message ${message.role}`}><div className="event-marker"><MessageSquare size={14} /></div><div><strong>{message.role === 'user' ? 'You' : message.agent ?? agent}{message.createdAt && <span className="event-time">{formatTime(message.createdAt)}</span>}</strong><div className="markdown-output message-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} components={message.role === 'assistant' ? {
+  return <div className={`preview-event session-message ${message.role}`}>{message.role !== 'user' && <div className="event-marker"><Bot size={18} /></div>}<div><strong>{message.role === 'user' ? (language === 'zh' ? '你' : 'You') : message.agent ?? agent}{message.createdAt && <span className="event-time">{formatTime(message.createdAt)}</span>}</strong><div className="markdown-output message-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} components={message.role === 'assistant' ? {
     a: ({ href, children }) => <ProjectFileLink href={href} project={project} language={language}>{children}</ProjectFileLink>,
   } : undefined}>{message.text}</ReactMarkdown></div>{message.role === 'assistant' && <div className="assistant-message-actions">{message.tokenUsage && <TurnUsage usage={message.tokenUsage} language={language} />}<button className={`copy-reply-btn${copyState === 'copied' ? ' copied' : ''}${copyState === 'failed' ? ' failed' : ''}`} onClick={() => void copyReply()} aria-label={buttonLabel} title={buttonLabel}>{copyState === 'copied' ? <Check size={13} /> : <Copy size={13} />}<span>{buttonLabel}</span></button></div>}</div></div>
 }, (previous, next) => previous.project === next.project && previous.agent === next.agent && previous.message.agent === next.message.agent && previous.language === next.language && previous.message.id === next.message.id && previous.message.role === next.message.role && previous.message.text === next.message.text && previous.message.createdAt === next.message.createdAt && previous.message.tokenUsage === next.message.tokenUsage)
@@ -167,9 +162,19 @@ const ChatTranscript = memo(function ChatTranscript({ messages, agent, language,
     if (transcript && followLatest.current) transcript.scrollTop = transcript.scrollHeight
   }, [messages.length, latestMessage?.role, latestMessage?.text, latestMessage?.createdAt])
 
-  if (!messages.length) return null
   const chatMessages = messages.filter(message => !isExecutionLog(message))
-  if (!chatMessages.length) return null
+  const hasMessages = chatMessages.length > 0
+  useLayoutEffect(() => {
+    const transcript = transcriptRef.current
+    if (!transcript) return
+    const observer = new ResizeObserver(() => {
+      if (followLatest.current && !preserveScroll.current) transcript.scrollTop = transcript.scrollHeight
+    })
+    observer.observe(transcript)
+    return () => observer.disconnect()
+  }, [hasMessages])
+
+  if (!hasMessages) return null
   return <div className="chat-transcript" ref={transcriptRef} onScroll={event => {
     const element = event.currentTarget
     followLatest.current = element.scrollHeight - element.scrollTop - element.clientHeight < 28
@@ -296,6 +301,10 @@ const RateLimitStatus = memo(function RateLimitStatus({ rateLimit, agent, langua
   return <div className="topbar-token"><span className="quota-agent">{agent}</span>{renderWindow('5h', rateLimit.primary)}{rateLimit.secondary && renderWindow('7d', rateLimit.secondary)}</div>
 })
 
+function TaskActivity() {
+  return <span className="task-activity" aria-hidden="true"><i /><i /><i /><i /></span>
+}
+
 const TaskDuration = memo(function TaskDuration({ task, language }: { task: Task; language: 'en' | 'zh' }) {
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
@@ -363,9 +372,43 @@ type TaskControlProps = {
   onEffortChange: (effort: string) => void
 }
 
-const TaskControlRow = memo(function TaskControlRow({ actions, agent, language, models, model, modelDisabled, agentSwitchDisabled, accounts, accountId, effortOptions, effort, effortDisabled, onEffortChange, className = 'task-top-controls' }: TaskControlProps & { className?: string }) {
-  return <div className={className}><div className="composer-model-row"><div className="agent-switch" role="group" aria-label={language === 'zh' ? '切换 Agent' : 'Switch agent'}>{(['Codex', 'Claude'] as const).map(option => <button key={option} type="button" className={option === agent ? 'active' : ''} aria-pressed={option === agent} disabled={agentSwitchDisabled || option === agent} title={language === 'zh' ? `下一轮由 ${option} 接手，会自动交接进度` : `${option} takes over from the next turn with a handoff`} onClick={() => actions.current.switchAgent(option)}>{option}</button>)}</div><div className="composer-account"><label>{language === 'zh' ? '账号' : 'Account'}</label><select className="model-select" aria-label={language === 'zh' ? '账号' : 'Account'} value={accountId ?? ''} disabled={agentSwitchDisabled} onChange={event => actions.current.switchAccount(event.target.value)}>{accounts.filter(account => account.agent === agent).map(account => <option key={account.id} value={account.id}>{account.name}</option>)}</select></div><div className="composer-settings"><label className="composer-setting"><span>Model</span><select className="model-select" aria-label="Model" value={model} disabled={modelDisabled} onChange={event => actions.current.changeTaskModel(event.target.value)} title={modelDisabled ? 'Model changes apply to the next turn' : 'Choose a model for the next turn'}>{models.map(item => <option key={item.model} value={item.model}>{item.displayName || item.model}</option>)}</select></label>{effortOptions.length > 0 && <label className="composer-setting"><span>{language === 'zh' ? '推理强度' : 'Reasoning level'}</span><select className="model-select" aria-label={language === 'zh' ? '推理强度' : 'Reasoning level'} value={effort} disabled={effortDisabled} onChange={event => onEffortChange(event.target.value)} title={effortDisabled ? (language === 'zh' ? '当前轮次已使用所选强度' : 'The current turn is already using its selected level') : (language === 'zh' ? '为下一轮选择推理强度' : 'Choose a reasoning level for the next turn')}>{effortOptions.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort}>{option.reasoningEffort}</option>)}</select></label>}</div></div></div>
+const TaskControlRow = memo(function TaskControlRow({ actions, agent, language, models, model, modelDisabled, agentSwitchDisabled, accounts, accountId, effortOptions, effort, effortDisabled, onEffortChange, className }: TaskControlProps & { className: string }) {
+  return <div className={className}><div className="composer-model-row"><div className="agent-switch" role="group" aria-label={language === 'zh' ? '切换 Agent' : 'Switch agent'}>{(['Codex', 'Claude'] as const).map(option => <button key={option} type="button" className={option === agent ? 'active' : ''} aria-pressed={option === agent} disabled={agentSwitchDisabled || option === agent} title={language === 'zh' ? `下一轮由 ${option} 接手，会自动交接进度` : `${option} takes over from the next turn with a handoff`} onClick={() => actions.current.switchAgent(option)}>{option}</button>)}</div><div className="composer-account"><label>{language === 'zh' ? '账号' : 'Account'}</label><select className="model-select" aria-label={language === 'zh' ? '账号' : 'Account'} value={accountId ?? ''} disabled={agentSwitchDisabled} onChange={event => actions.current.switchAccount(event.target.value)}>{accounts.filter(account => account.agent === agent).map(account => <option key={account.id} value={account.id}>{account.name}</option>)}</select></div><div className="composer-settings"><label className="composer-setting"><span>{language === 'zh' ? '模型' : 'Model'}</span><select className="model-select" aria-label={language === 'zh' ? '模型' : 'Model'} value={model} disabled={modelDisabled} onChange={event => actions.current.changeTaskModel(event.target.value)} title={modelDisabled ? 'Model changes apply to the next turn' : 'Choose a model for the next turn'}>{models.map(item => <option key={item.model} value={item.model}>{item.displayName || item.model}</option>)}</select></label>{effortOptions.length > 0 && <label className="composer-setting"><span>{language === 'zh' ? '推理强度' : 'Reasoning level'}</span><select className="model-select" aria-label={language === 'zh' ? '推理强度' : 'Reasoning level'} value={effort} disabled={effortDisabled} onChange={event => onEffortChange(event.target.value)} title={effortDisabled ? (language === 'zh' ? '当前轮次已使用所选强度' : 'The current turn is already using its selected level') : (language === 'zh' ? '为下一轮选择推理强度' : 'Choose a reasoning level for the next turn')}>{effortOptions.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort}>{option.reasoningEffort}</option>)}</select></label>}</div></div></div>
 })
+
+function ExpandableInput({ zh, expanded, onExpand, ...props }: React.ComponentPropsWithoutRef<'textarea'> & {
+  zh: boolean
+  expanded: boolean
+  onExpand: (expanded: boolean) => void
+}) {
+  const input = useRef<HTMLTextAreaElement>(null)
+  const label = expanded ? (zh ? '收起输入框' : 'Collapse input') : (zh ? '放大输入框' : 'Expand input')
+  return <div className={expanded ? 'expandable-input expanded' : 'expandable-input'} onKeyDown={event => {
+    if (expanded && event.key === 'Escape' && !event.nativeEvent.isComposing) {
+      event.stopPropagation()
+      onExpand(false)
+      input.current?.focus()
+    }
+  }}>
+    <textarea {...props} ref={input} />
+    <button type="button" className="input-size-toggle" aria-label={label} title={label} aria-expanded={expanded}
+      onMouseDown={event => event.preventDefault()}
+      onClick={() => {
+        onExpand(!expanded)
+        input.current?.focus()
+      }}>
+      {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+    </button>
+  </div>
+}
+
+function TaskDescription({ zh, label, ...props }: React.ComponentPropsWithoutRef<'textarea'> & { zh: boolean; label: string }) {
+  const [expanded, setExpanded] = useState(false)
+  return <div className="task-description">
+    <label htmlFor="new-task-description">{label}</label>
+    <ExpandableInput {...props} id="new-task-description" zh={zh} expanded={expanded} onExpand={setExpanded} />
+  </div>
+}
 
 const TaskComposer = memo(function TaskComposer({
   actions,
@@ -375,21 +418,46 @@ const TaskComposer = memo(function TaskComposer({
   quotaModel,
   language,
   sendHint,
+  taskId,
+  ...controls
 }: TaskControlProps & {
   disabled: boolean
   quotaBlocked: boolean
   quotaModel: string
   sendHint: string
+  taskId: string
 }) {
-  const [draft, setDraft] = useState('')
+  const [expandedTask, setExpandedTask] = useState<string | null>(null)
+  const [drafts, setDrafts] = useState<Map<string, string>>(() => new Map())
+  const draft = drafts.get(taskId) ?? ''
+  const setDraft = (value: string) => setDrafts(previous => {
+    const next = new Map(previous)
+    if (value) next.set(taskId, value)
+    else next.delete(taskId)
+    return next
+  })
   const submit = () => {
     if (!draft.trim() || disabled) return
     actions.current.sendMessage(draft)
+    setExpandedTask(null)
     setDraft('')
   }
 
   const zh = language === 'zh'
-  return <div className="composer"><textarea disabled={disabled} placeholder={quotaBlocked ? (zh ? `${quotaModel} 额度已用完，请切换到 Luna 或等待额度重置` : `${quotaModel} quota exhausted. Switch to Luna or wait for the quota reset.`) : disabled ? (zh ? '请先处理上方审批请求' : 'Respond to the approval request above first') : `Ask ${agent} anything...`} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit() } }} /><button className="send-btn" onClick={submit} disabled={disabled} aria-label="Send message">↑</button><span className="composer-hint">{quotaBlocked ? (zh ? '额度重置后才能发送' : 'Sending resumes when quota resets') : sendHint}</span></div>
+  const controlProps = { ...controls, actions, agent, language }
+  const modelName = controls.models.find(item => item.model === controls.model)?.displayName || controls.model
+  return <div className="composer">
+    <ExpandableInput zh={zh} expanded={expandedTask === taskId} onExpand={open => setExpandedTask(open ? taskId : null)}
+      aria-label={zh ? '消息' : 'Message'} disabled={disabled} placeholder={quotaBlocked ? (zh ? `${quotaModel} 额度已用完，请切换到 Luna 或等待额度重置` : `${quotaModel} quota exhausted. Switch to Luna or wait for the quota reset.`) : disabled ? (zh ? '请先处理上方审批请求' : 'Respond to the approval request above first') : zh ? `给 ${agent} 发送消息…` : `Ask ${agent} anything...`} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit() } }} />
+    <div className="composer-tools">
+      <TaskControlRow {...controlProps} className="desktop-options" />
+      <details className="mobile-task-controls">
+        <summary>{[agent, modelName, controls.effort].filter(Boolean).join(' · ')}</summary>
+        <TaskControlRow {...controlProps} className="mobile-task-options" />
+      </details>
+      <button className="send-btn" onClick={submit} disabled={disabled || !draft.trim()} aria-label={zh ? '发送消息' : 'Send message'}><ArrowUp size={19} /></button>
+    </div>
+    <span className="composer-hint">{quotaBlocked ? (zh ? '额度重置后才能发送' : 'Sending resumes when quota resets') : sendHint}</span></div>
 })
 
 let completionAudioContext: AudioContext | undefined
@@ -452,7 +520,7 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const settingsMenuRef = useRef<HTMLDivElement>(null)
   const [readingSize, setReadingSize] = useState<'small' | 'medium' | 'large'>(() => (localStorage.getItem('relay-reading-size') as 'small' | 'medium' | 'large') || 'medium')
-  const [language, setLanguage] = useState<'en' | 'zh'>(() => (localStorage.getItem('relay-language') as 'en' | 'zh') || 'en')
+  const [language, setLanguage] = useState<'en' | 'zh'>(() => (localStorage.getItem('relay-language') as 'en' | 'zh') || (navigator.language.startsWith('zh') ? 'zh' : 'en'))
   const [completionSoundEnabled, setCompletionSoundEnabled] = useState(() => localStorage.getItem('relay-completion-sound') !== 'false')
   const [quotaResetSoundEnabled, setQuotaResetSoundEnabled] = useState(() => localStorage.getItem('relay-quota-reset-sound') !== 'false')
   const [completionSoundVolume, setCompletionSoundVolume] = useState(() => Math.max(0, Math.min(100, Number(localStorage.getItem('relay-completion-volume') ?? '70'))))
@@ -478,7 +546,11 @@ function App() {
   const [localProject, setLocalProject] = useState<{ id: string; name: string; path: string; branch: string; clean: boolean } | null>(null)
   const [machineName, setMachineName] = useState('Relay Agent')
   const [workspaceProjects, setWorkspaceProjects] = useState<Array<{ id: string; name: string; path: string; branch: string; clean: boolean }>>([])
+  const taskPicker = useRef<HTMLDialogElement>(null)
   const [taskSearchOpen, setTaskSearchOpen] = useState(false)
+  useEffect(() => {
+    if (taskSearchOpen) taskPicker.current?.showModal()
+  }, [taskSearchOpen])
   const [taskQuery, setTaskQuery] = useState('')
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
   const [directory, setDirectory] = useState<{ path: string; parent: string | null; items: Array<{ name: string; path: string; isGit: boolean }> } | null>(null)
@@ -560,7 +632,7 @@ function App() {
   useEffect(() => {
     if (!taskMaximized) return
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !(event.target instanceof Element && event.target.closest('.project-terminal-screen'))) leaveTaskMaximized()
+      if (event.key === 'Escape' && !taskPicker.current?.open && !(event.target instanceof Element && event.target.closest('.project-terminal-screen'))) leaveTaskMaximized()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
@@ -610,12 +682,7 @@ function App() {
 
   const text = copy[language]
   const sizeLabel = (size: 'small' | 'medium' | 'large') => language === 'zh' ? ({ small: '小', medium: '中', large: '大' }[size]) : ({ small: 'Small', medium: 'Medium', large: 'Large' }[size])
-  const visibleTasks = tasks.map((task, index) => ({ task, index })).filter(({ task }) => task.title.toLowerCase().includes(taskQuery.trim().toLowerCase()))
-  const taskSelectOptions = tasks[activeTask]
-    ? [{ task: tasks[activeTask], index: activeTask, selected: true }, ...visibleTasks.filter(({ index }) => index !== activeTask).map(option => ({ ...option, selected: false }))]
-    : visibleTasks.map(option => ({ ...option, selected: false }))
   const statusLabel = (state: Task['state']) => ({ running: text.running, completed: text.completed, failed: language === 'zh' ? '失败' : 'Failed', interrupted: language === 'zh' ? '已中断' : 'Interrupted', waiting_for_approval: language === 'zh' ? '等待批准' : 'Waiting for approval' })[state]
-  const taskOptionLabel = (task: Task, selected: boolean, compact = false) => `${selected ? (language === 'zh' ? '已选 · ' : 'Selected · ') : `${statusLabel(task.state)} · `}${compact ? truncateTaskTitle(task.title.replace(/\s+/g, ' ').trim(), 16) : task.title}`
   const selectedModelInfo = models.find(model => model.model === selectedModel)
   const reasoningOptions = selectedModelInfo?.supportedReasoningEfforts ?? []
   const lunaQuota = rateLimitsByLimitId.base_model_inference ?? rateLimitsByLimitId.luna ?? null
@@ -763,9 +830,11 @@ function App() {
   }, [])
 
   useEffect(() => {
+    let cancelled = false
     void authenticatedFetch('/api/projects').then(async response => {
       const body = await response.json() as { items?: Array<{ id: string; name: string; path: string; branch: string; clean: boolean }>; error?: string }
       if (!response.ok) throw new Error(body.error ?? 'Unable to load local projects')
+      if (cancelled) return
       const loadedProjects = body.items ?? []
       setWorkspaceProjects(loadedProjects)
       const rememberedProjectId = sessionStorage.getItem('relay-active-project-id')
@@ -774,11 +843,15 @@ function App() {
       if (!project) { setTasks([]); return }
       sessionStorage.setItem('relay-active-project-id', project.id)
       const loadedTasks = await apiAgentService.listTasks()
+      if (cancelled || sessionStorage.getItem('relay-active-project-id') !== project.id) return
       setTasks(loadedTasks)
       const firstTask = loadedTasks[0]
       if (firstTask?.model) setSelectedModel(firstTask.model)
       if (firstTask?.reasoningEffort) setSelectedEffort(firstTask.reasoningEffort)
-    }).catch(error => notify(error instanceof Error ? error.message : 'Unable to load local projects')).finally(() => setLoading(false))
+    }).catch(error => {
+      if (!cancelled) notify(error instanceof Error ? error.message : 'Unable to load local projects')
+    }).finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
   }, [])
 
   useEffect(() => { localStorage.setItem('relay-reading-size', readingSize) }, [readingSize])
@@ -788,7 +861,7 @@ function App() {
     window.addEventListener('resize', collapseForNarrowView)
     return () => window.removeEventListener('resize', collapseForNarrowView)
   }, [])
-  useEffect(() => { localStorage.setItem('relay-language', language) }, [language])
+  useEffect(() => { document.documentElement.lang = language; localStorage.setItem('relay-language', language) }, [language])
   useEffect(() => { localStorage.setItem('relay-completion-sound', String(completionSoundEnabled)) }, [completionSoundEnabled])
   useEffect(() => { localStorage.setItem('relay-quota-reset-sound', String(quotaResetSoundEnabled)) }, [quotaResetSoundEnabled])
   useEffect(() => { localStorage.setItem('relay-completion-volume', String(completionSoundVolume)) }, [completionSoundVolume])
@@ -1474,7 +1547,8 @@ function App() {
     }).catch(error => setEnvironmentError(error instanceof Error ? error.message : 'Unable to inspect this Mac')).finally(() => setEnvironmentLoading(false))
   }
 
-  const showOverview = () => { setActiveView('overview'); setSidebarOpen(false); loadEnvironment() }
+  const closeDrawer = () => { if (window.innerWidth <= 650) setSidebarOpen(false) }
+  const showOverview = () => { setActiveView('overview'); closeDrawer(); loadEnvironment() }
   const installTool = (tool: 'codex' | 'claude') => {
     void authenticatedFetch(`/api/environment/${tool}/install`, { method: 'POST' }).then(async response => {
       const body = await response.json() as { error?: string; message?: string }
@@ -1495,6 +1569,8 @@ function App() {
   }
 
   const switchToProject = (project: { id: string; name: string; path: string; branch: string; clean: boolean }) => {
+    setActiveView('projects')
+    closeDrawer()
     sessionStorage.setItem('relay-active-project-id', project.id)
     setLocalProject(project)
     setTasks([])
@@ -1563,37 +1639,87 @@ function App() {
     onEffortChange: changeTaskEffort,
   } : null
 
-  if (loading) return <div className="loading-screen">Loading local tasks…</div>
-  if (!localProject) return <div className="loading-screen"><div className="empty-home"><FolderGit2 size={24} /><h1>Choose a local project</h1><p>Select a Git repository to load its local Codex session history.</p><button className="primary-btn" onClick={openProjectPicker}><Plus size={16} /> Choose project</button></div>{projectPickerOpen && <div className="modal-backdrop" onClick={() => setProjectPickerOpen(false)}><div className="modal project-picker" onClick={event => event.stopPropagation()}><div className="modal-header"><div><span className="eyebrow">LOCAL PROJECT</span><h2>Choose a Git repository</h2></div><button className="icon-btn" onClick={() => setProjectPickerOpen(false)}><X size={18} /></button></div><p className="picker-path">{directory?.path ?? 'Loading…'}</p>{directory?.parent && <button className="parent-directory" onClick={() => browseDirectory(directory.parent ?? undefined)}>← Parent folder</button>}{projectPickerError && <p className="picker-error">{projectPickerError}</p>}<div className="directory-list">{directory?.items.map(item => <div className="directory-row" key={item.path}><button className="directory-open" onClick={() => browseDirectory(item.path)}><FolderGit2 size={16} /><span>{item.name}</span>{item.isGit && <small>Git repository</small>}</button>{item.isGit && <button className="secondary-btn" onClick={() => selectProject(item.path)}>Select</button>}</div>)}</div><p className="picker-hint">Choose a Git repository to load its local Codex session history.</p></div></div>}</div>
+  const zh = language === 'zh'
+  const projectPicker = projectPickerOpen && <div className="modal-backdrop" onClick={() => setProjectPickerOpen(false)}><div className="modal project-picker" onClick={event => event.stopPropagation()}><div className="modal-header"><div><span className="eyebrow">{zh ? '本地项目' : 'LOCAL PROJECT'}</span><h2>{zh ? '选择 Git 仓库' : 'Choose a Git repository'}</h2></div><button className="icon-btn" aria-label={zh ? '关闭' : 'Close'} onClick={() => setProjectPickerOpen(false)}><X size={18} /></button></div><p className="picker-path">{directory?.path ?? (zh ? '加载中…' : 'Loading…')}</p>{directory?.parent && <button className="parent-directory" onClick={() => browseDirectory(directory.parent ?? undefined)}>← {zh ? '返回上级目录' : 'Parent folder'}</button>}{projectPickerError && <p className="picker-error">{projectPickerError}</p>}<div className="directory-list">{directory?.items.map(item => <div className="directory-row" key={item.path}><button className="directory-open" onClick={() => browseDirectory(item.path)}><FolderGit2 size={16} /><span>{item.name}</span>{item.isGit && <small>Git repository</small>}</button>{item.isGit && <button className="secondary-btn" onClick={() => selectProject(item.path)}>{zh ? '选择' : 'Select'}</button>}</div>)}</div><p className="picker-hint">{zh ? '点击文件夹浏览目录，选择 Git 仓库后即可加载本地会话。' : 'Choose a Git repository to load its local Codex session history.'}</p></div></div>
+  if (loading) return <div className="loading-screen">{zh ? '正在加载本地任务…' : 'Loading local tasks…'}</div>
+  if (!localProject) return <div className="loading-screen"><div className="empty-home">
+    <img src="/relay-mark.svg" width="64" alt="Relay" />
+    <h1>{zh ? '选择本地项目' : 'Choose a local project'}</h1>
+    <p>{zh ? '打开 Git 仓库，继续历史会话或开始新任务。' : 'Open a Git repository to resume a session or start a task.'}</p>
+    <button className="primary-btn" onClick={openProjectPicker}><Plus size={16} /> {zh ? '选择项目' : 'Choose project'}</button>
+  </div>{projectPicker}</div>
   const terminalOpen = terminalProjectId === localProject.id
+  const runningCount = tasks.filter(task => task.state === 'running').length
+  const chooseTask = (index: number) => {
+    taskPicker.current?.close()
+    if (terminalOpen) closeTerminal()
+    closeDrawer()
+    setActiveView('projects')
+    activateTask(index)
+  }
+  const taskLink = (task: Task, index: number, showStatus = false) => (
+    <button key={task.id ?? index} className="task-link" title={task.title} onClick={() => chooseTask(index)}
+      aria-current={activeView === 'projects' && !terminalOpen && index === activeTask ? 'true' : undefined}>
+      {task.state === 'running' ? <TaskActivity /> : <MessageSquare size={15} />}
+      <span>{task.title}</span>
+      {(showStatus || task.state === 'running' || task.state === 'waiting_for_approval') &&
+        <small className={task.state}>{statusLabel(task.state)}</small>}
+    </button>
+  )
+  const query = taskQuery.trim().toLowerCase()
+  const matches = taskSearchOpen ? tasks.flatMap((task, index) => task.title.toLowerCase().includes(query) ? [index] : []) : []
+  const terminalLabel = zh ? '打开终端' : 'Open terminal'
+  const historyLabel = zh ? '历史记录' : 'History'
+
 
   return <div className={`app-shell reading-${readingSize}${taskMaximized ? ' task-maximized' : ''}${sidebarOpen ? '' : ' sidebar-collapsed'}`}>
     <header className="topbar">
-      <div className="brand"><div className="brand-mark"><Sparkles size={16} /></div><span>relay</span><span className="brand-version">v{__RELAY_VERSION__}</span></div>
-      <div className="topbar-center"><span className="connection-dot" /> {machineName} <ChevronDown size={14} /></div>
-      {activeView === 'projects' && taskControlProps && <TaskControlRow {...taskControlProps} className="task-top-controls topbar-task-controls" />}
+      <div className="brand">
+        <img src="/relay-mark.svg" alt="" width="40" />Relay<span className="brand-version">v{__RELAY_VERSION__}</span>
+        <button className="icon-btn sidebar-toggle" onClick={() => setSidebarOpen(current => !current)} aria-label={sidebarOpen ? 'Collapse workspace sidebar' : 'Expand workspace sidebar'} title={sidebarOpen ? 'Collapse workspace' : 'Expand workspace'}><PanelLeft size={18} /></button>
+      </div>
+      <div className="topbar-center"><Laptop size={16} /><span>{machineName}</span></div>
       {activeAgent === 'Claude'
         ? claudeRateLimit && <RateLimitStatus rateLimit={claudeRateLimit} agent="Claude" language={language} />
         : rateLimit && <RateLimitStatus rateLimit={rateLimit} agent="Codex" language={language} />}
-      <div className="topbar-actions"><button className="icon-btn sidebar-toggle" onClick={() => setSidebarOpen(current => !current)} aria-label={sidebarOpen ? 'Collapse workspace sidebar' : 'Expand workspace sidebar'} title={sidebarOpen ? 'Collapse workspace' : 'Expand workspace'}><Menu size={18} /></button><div className="settings-menu" ref={settingsMenuRef}><button className="icon-btn" onClick={() => setSettingsOpen(current => !current)} aria-label="Display settings" aria-expanded={settingsOpen}><Settings size={18} /></button>{settingsOpen && <div className="settings-popover"><span className="eyebrow">{text.readingSize}</span><div className="size-options">{(['small', 'medium', 'large'] as const).map(size => <button key={size} className={readingSize === size ? 'active' : ''} onClick={() => setReadingSize(size)}>{sizeLabel(size)}</button>)}</div><span className="eyebrow settings-approval-label">{language === 'zh' ? '审批' : 'APPROVALS'}</span><label className="sound-toggle auto-approval-toggle"><input type="checkbox" checked={autoApproveConfirmations} onChange={event => setAutoApproval(event.target.checked)} /><span>{text.autoApproval}</span></label><p className="auto-approval-help">{text.autoApprovalHelp}</p><label className="sound-toggle auto-approval-toggle"><input type="checkbox" checked={autoAcceptDefaultMcpForms} onChange={event => setAutoAcceptDefaultForms(event.target.checked)} /><span>{text.autoAcceptDefaultForms}</span></label><p className="auto-approval-help">{text.autoAcceptDefaultFormsHelp}</p><span className="eyebrow settings-provider-label">DEEPSEEK</span><p className="provider-status">{deepseekStatus.configured ? (deepseekStatus.source === 'environment' ? (language === 'zh' ? `使用环境变量 ${deepseekStatus.keyHint}` : `Using environment key ${deepseekStatus.keyHint}`) : (language === 'zh' ? `已设置 ${deepseekStatus.keyHint}` : `Key set ${deepseekStatus.keyHint}`)) : (language === 'zh' ? '未设置 API Key' : 'No API key set')}</p><form className="provider-key-form" onSubmit={event => { event.preventDefault(); if (deepseekKeyDraft.trim()) saveDeepseekKey(deepseekKeyDraft.trim()) }}><input type="password" autoComplete="off" spellCheck={false} placeholder="sk-…" aria-label="DeepSeek API key" value={deepseekKeyDraft} onChange={event => setDeepseekKeyDraft(event.target.value)} /><button className="secondary-btn" type="submit" disabled={deepseekSaving || !deepseekKeyDraft.trim()}>{language === 'zh' ? '保存' : 'Save'}</button></form>{deepseekStatus.source === 'relay' && <button className="secondary-btn provider-key-clear" disabled={deepseekSaving} onClick={() => saveDeepseekKey(null)}>{language === 'zh' ? '清除 Key' : 'Remove key'}</button>}<p className="auto-approval-help provider-help">{language === 'zh' ? '仅保存在本机 ~/.relay-web，设置后可在模型列表中选择 DeepSeek。' : 'Stored only on this Mac in ~/.relay-web. DeepSeek models then appear in the model list.'}</p><span className="eyebrow settings-provider-label">{language === 'zh' ? '切换 AGENT' : 'AGENT HANDOFF'}</span><label className="sound-toggle auto-approval-toggle"><input type="checkbox" checked={checkpointsEnabled} disabled={deepseekSaving} onChange={event => saveProviderSettings({ checkpointsEnabled: event.target.checked }, event.target.checked ? (language === 'zh' ? '已开启交接检查点' : 'Handoff checkpoints on') : (language === 'zh' ? '已关闭交接检查点' : 'Handoff checkpoints off'))} /><span>{language === 'zh' ? '让 Agent 记录进度检查点' : 'Agents keep a progress checkpoint'}</span></label><p className="auto-approval-help">{language === 'zh' ? '切换 Agent 时总会附带 Relay 记录的事实（不花模型 token）。开启后 Agent 还会在工作中维护一份进度笔记，交接更完整，但会额外消耗 token。' : 'Switching agents always includes the facts Relay recorded (no model tokens). With this on, agents also keep a progress note while working: a richer handoff for extra tokens.'}</p><span className="eyebrow settings-provider-label">{language === 'zh' ? '网络代理' : 'HTTP PROXY'}</span><p className="provider-status">{proxyStatus.url ? (language === 'zh' ? `已使用 ${proxyStatus.url}` : `Using ${proxyStatus.url}`) : (language === 'zh' ? '未设置代理' : 'No proxy')}</p><form className="provider-key-form" onSubmit={event => { event.preventDefault(); if (proxyDraft.trim()) saveHttpProxy(proxyDraft.trim()) }}><input type="text" autoComplete="off" spellCheck={false} placeholder="http://127.0.0.1:7890" aria-label="HTTP proxy" value={proxyDraft} onChange={event => setProxyDraft(event.target.value)} /><button className="secondary-btn" type="submit" disabled={deepseekSaving || !proxyDraft.trim()}>{language === 'zh' ? '保存' : 'Save'}</button></form>{proxyStatus.systemProxy && proxyStatus.systemProxy !== proxyStatus.url && <button className="secondary-btn provider-key-clear" disabled={deepseekSaving} onClick={() => saveHttpProxy(proxyStatus.systemProxy)}>{language === 'zh' ? `使用系统代理 ${proxyStatus.systemProxy}` : `Use system proxy ${proxyStatus.systemProxy}`}</button>}{proxyStatus.url && <button className="secondary-btn provider-key-clear" disabled={deepseekSaving} onClick={() => saveHttpProxy(null)}>{language === 'zh' ? '清除代理' : 'Remove proxy'}</button>}<p className="auto-approval-help provider-help">{language === 'zh' ? 'Relay 作为后台服务运行，不会继承终端里的代理变量；Claude 和 Codex 的请求会走这里设置的代理。' : 'Relay runs as a background service and does not inherit your shell proxy. Claude and Codex traffic uses this proxy.'}</p><span className="eyebrow settings-sound-label">{text.completionSound}</span><label className="sound-toggle"><input type="checkbox" checked={completionSoundEnabled} onChange={event => setCompletionSoundEnabled(event.target.checked)} /><span>{text.soundEnabled}</span></label><label className="sound-toggle"><input type="checkbox" checked={quotaResetSoundEnabled} onChange={event => setQuotaResetSoundEnabled(event.target.checked)} /><span>{text.quotaResetSoundEnabled}</span></label><label className="sound-style"><span>{text.soundStyle}</span><select value={completionSound} onChange={event => setCompletionSound(event.target.value as CompletionSound)} disabled={!completionSoundEnabled && !quotaResetSoundEnabled}><option value="chime">{text.chimeSound}</option><option value="bell">{text.bellSound}</option><option value="digital">{text.digitalSound}</option></select></label><label className="sound-volume"><span>{text.volume}<output>{completionSoundVolume}%</output></span><input type="range" min="0" max="100" step="5" value={completionSoundVolume} onChange={event => setCompletionSoundVolume(Number(event.target.value))} disabled={!completionSoundEnabled && !quotaResetSoundEnabled} /></label><button className="secondary-btn sound-preview" onClick={() => playCompletionTone()} disabled={!completionSoundEnabled}>{text.previewSound}</button><span className="eyebrow settings-language-label">{text.language}</span><div className="language-options"><button className={language === 'zh' ? 'active' : ''} onClick={() => setLanguage('zh')}>中文</button><button className={language === 'en' ? 'active' : ''} onClick={() => setLanguage('en')}>English</button></div></div>}</div><div className="avatar">KC</div></div>
+      <div className="topbar-actions"><div className="settings-menu" ref={settingsMenuRef}><button className="icon-btn" onClick={() => setSettingsOpen(current => !current)} aria-label={zh ? '显示设置' : 'Display settings'} aria-expanded={settingsOpen}><Settings size={18} /></button>{settingsOpen && <div className="settings-popover"><span className="eyebrow">{text.readingSize}</span><div className="size-options">{(['small', 'medium', 'large'] as const).map(size => <button key={size} className={readingSize === size ? 'active' : ''} onClick={() => setReadingSize(size)}>{sizeLabel(size)}</button>)}</div><span className="eyebrow settings-approval-label">{language === 'zh' ? '审批' : 'APPROVALS'}</span><label className="sound-toggle auto-approval-toggle"><input type="checkbox" checked={autoApproveConfirmations} onChange={event => setAutoApproval(event.target.checked)} /><span>{text.autoApproval}</span></label><p className="auto-approval-help">{text.autoApprovalHelp}</p><label className="sound-toggle auto-approval-toggle"><input type="checkbox" checked={autoAcceptDefaultMcpForms} onChange={event => setAutoAcceptDefaultForms(event.target.checked)} /><span>{text.autoAcceptDefaultForms}</span></label><p className="auto-approval-help">{text.autoAcceptDefaultFormsHelp}</p><span className="eyebrow settings-provider-label">DEEPSEEK</span><p className="provider-status">{deepseekStatus.configured ? (deepseekStatus.source === 'environment' ? (language === 'zh' ? `使用环境变量 ${deepseekStatus.keyHint}` : `Using environment key ${deepseekStatus.keyHint}`) : (language === 'zh' ? `已设置 ${deepseekStatus.keyHint}` : `Key set ${deepseekStatus.keyHint}`)) : (language === 'zh' ? '未设置 API Key' : 'No API key set')}</p><form className="provider-key-form" onSubmit={event => { event.preventDefault(); if (deepseekKeyDraft.trim()) saveDeepseekKey(deepseekKeyDraft.trim()) }}><input type="password" autoComplete="off" spellCheck={false} placeholder="sk-…" aria-label="DeepSeek API key" value={deepseekKeyDraft} onChange={event => setDeepseekKeyDraft(event.target.value)} /><button className="secondary-btn" type="submit" disabled={deepseekSaving || !deepseekKeyDraft.trim()}>{language === 'zh' ? '保存' : 'Save'}</button></form>{deepseekStatus.source === 'relay' && <button className="secondary-btn provider-key-clear" disabled={deepseekSaving} onClick={() => saveDeepseekKey(null)}>{language === 'zh' ? '清除 Key' : 'Remove key'}</button>}<p className="auto-approval-help provider-help">{language === 'zh' ? '仅保存在本机 ~/.relay-web，设置后可在模型列表中选择 DeepSeek。' : 'Stored only on this Mac in ~/.relay-web. DeepSeek models then appear in the model list.'}</p><span className="eyebrow settings-provider-label">{language === 'zh' ? '切换 AGENT' : 'AGENT HANDOFF'}</span><label className="sound-toggle auto-approval-toggle"><input type="checkbox" checked={checkpointsEnabled} disabled={deepseekSaving} onChange={event => saveProviderSettings({ checkpointsEnabled: event.target.checked }, event.target.checked ? (language === 'zh' ? '已开启交接检查点' : 'Handoff checkpoints on') : (language === 'zh' ? '已关闭交接检查点' : 'Handoff checkpoints off'))} /><span>{language === 'zh' ? '让 Agent 记录进度检查点' : 'Agents keep a progress checkpoint'}</span></label><p className="auto-approval-help">{language === 'zh' ? '切换 Agent 时总会附带 Relay 记录的事实（不花模型 token）。开启后 Agent 还会在工作中维护一份进度笔记，交接更完整，但会额外消耗 token。' : 'Switching agents always includes the facts Relay recorded (no model tokens). With this on, agents also keep a progress note while working: a richer handoff for extra tokens.'}</p><span className="eyebrow settings-provider-label">{language === 'zh' ? '网络代理' : 'HTTP PROXY'}</span><p className="provider-status">{proxyStatus.url ? (language === 'zh' ? `已使用 ${proxyStatus.url}` : `Using ${proxyStatus.url}`) : (language === 'zh' ? '未设置代理' : 'No proxy')}</p><form className="provider-key-form" onSubmit={event => { event.preventDefault(); if (proxyDraft.trim()) saveHttpProxy(proxyDraft.trim()) }}><input type="text" autoComplete="off" spellCheck={false} placeholder="http://127.0.0.1:7890" aria-label="HTTP proxy" value={proxyDraft} onChange={event => setProxyDraft(event.target.value)} /><button className="secondary-btn" type="submit" disabled={deepseekSaving || !proxyDraft.trim()}>{language === 'zh' ? '保存' : 'Save'}</button></form>{proxyStatus.systemProxy && proxyStatus.systemProxy !== proxyStatus.url && <button className="secondary-btn provider-key-clear" disabled={deepseekSaving} onClick={() => saveHttpProxy(proxyStatus.systemProxy)}>{language === 'zh' ? `使用系统代理 ${proxyStatus.systemProxy}` : `Use system proxy ${proxyStatus.systemProxy}`}</button>}{proxyStatus.url && <button className="secondary-btn provider-key-clear" disabled={deepseekSaving} onClick={() => saveHttpProxy(null)}>{language === 'zh' ? '清除代理' : 'Remove proxy'}</button>}<p className="auto-approval-help provider-help">{language === 'zh' ? 'Relay 作为后台服务运行，不会继承终端里的代理变量；Claude 和 Codex 的请求会走这里设置的代理。' : 'Relay runs as a background service and does not inherit your shell proxy. Claude and Codex traffic uses this proxy.'}</p><span className="eyebrow settings-sound-label">{text.completionSound}</span><label className="sound-toggle"><input type="checkbox" checked={completionSoundEnabled} onChange={event => setCompletionSoundEnabled(event.target.checked)} /><span>{text.soundEnabled}</span></label><label className="sound-toggle"><input type="checkbox" checked={quotaResetSoundEnabled} onChange={event => setQuotaResetSoundEnabled(event.target.checked)} /><span>{text.quotaResetSoundEnabled}</span></label><label className="sound-style"><span>{text.soundStyle}</span><select value={completionSound} onChange={event => setCompletionSound(event.target.value as CompletionSound)} disabled={!completionSoundEnabled && !quotaResetSoundEnabled}><option value="chime">{text.chimeSound}</option><option value="bell">{text.bellSound}</option><option value="digital">{text.digitalSound}</option></select></label><label className="sound-volume"><span>{text.volume}<output>{completionSoundVolume}%</output></span><input type="range" min="0" max="100" step="5" value={completionSoundVolume} onChange={event => setCompletionSoundVolume(Number(event.target.value))} disabled={!completionSoundEnabled && !quotaResetSoundEnabled} /></label><button className="secondary-btn sound-preview" onClick={() => playCompletionTone()} disabled={!completionSoundEnabled}>{text.previewSound}</button><span className="eyebrow settings-language-label">{text.language}</span><div className="language-options"><button className={language === 'zh' ? 'active' : ''} onClick={() => setLanguage('zh')}>中文</button><button className={language === 'en' ? 'active' : ''} onClick={() => setLanguage('en')}>English</button></div></div>}</div></div>
     </header>
 
     <div className="workspace">
       <aside className={`sidebar ${sidebarOpen ? 'is-open' : ''}`}>
-        <div className="sidebar-heading"><div><span className="eyebrow">{text.workspace}</span><h2>{machineName}</h2></div><button className="icon-btn" onClick={() => notify('Machine actions will be connected to SSH')}><MoreHorizontal size={18} /></button></div>
-        <div className="machine-status"><span className="connection-dot" /> {text.connected} <span className="muted">·</span> <span className="muted">Apple Silicon</span></div>
-        <nav className="side-nav"><button className={`nav-item ${activeView === 'overview' ? 'active' : ''}`} onClick={showOverview}><Laptop size={16} /> {text.overview}</button><button className={`nav-item ${activeView === 'projects' ? 'active' : ''}`} onClick={() => { setActiveView('projects'); setSidebarOpen(false) }}><FolderGit2 size={16} /> {text.projects} <span className="nav-count">{workspaceProjects.length}</span></button><button className={`nav-item ${activeView === 'images' ? 'active' : ''}`} onClick={() => { setActiveView('images'); setSidebarOpen(false) }}><Images size={16} /> {language === 'zh' ? '图片' : 'Images'}</button><button className={`nav-item ${activeView === 'activity' ? 'active' : ''}`} onClick={() => { setActiveView('activity'); setSidebarOpen(false) }}><Archive size={16} /> {text.activity}</button><button className={`nav-item ${activeView === 'memory' ? 'active' : ''}`} onClick={() => { setActiveView('memory'); setSidebarOpen(false) }}><Brain size={16} /> {language === 'zh' ? '共享记忆' : 'Memory'}</button></nav>
-        <nav className="side-nav side-nav-settings"><button className={`nav-item ${activeView === 'agents' ? 'active' : ''}`} onClick={() => { setActiveView('agents'); setSidebarOpen(false) }}><Bot size={16} /> {language === 'zh' ? 'Agent 设置' : 'Agent settings'}</button></nav>
-        <div className="project-label"><button className="workspace-toggle" onClick={() => setProjectsExpanded(current => !current)} aria-expanded={projectsExpanded}><ChevronDown size={14} className={projectsExpanded ? '' : 'is-collapsed'} /><span className="eyebrow">{text.workspaces}</span><span className="workspace-count">{workspaceProjects.length}</span></button><button className="tiny-add" onClick={openProjectPicker} aria-label="Add project" title="Add project"><Plus size={14} /></button></div>
-        {projectsExpanded && <div className="project-list">{workspaceProjects.map(project => <div className={`project-row ${project.id === localProject?.id ? 'active' : ''}`} key={project.path}><button className="project" onClick={() => project.id === localProject?.id ? undefined : switchToProject(project)}><span className="repo-icon"><Code2 size={15} /></span><span><strong>{project.name}</strong><small>{project.branch} · {project.clean ? 'clean' : 'changed'}</small></span>{project.id === localProject?.id && <ChevronRight size={14} />}</button>{workspaceProjects.length > 1 && <button className="remove-project" onClick={() => removeProject(project)} aria-label={`Remove ${project.name}`} title="Remove workspace"><X size={13} /></button>}</div>)}</div>}
-        <div className="sidebar-bottom"><div className="agent-ready"><span className="agent-icon codex">C</span><span>Codex <small>Ready</small></span><span className="ready-dot" /></div><div className="agent-ready"><span className="agent-icon claude">✦</span><span>Claude <small>Ready</small></span><span className="ready-dot" /></div></div>
+        <nav className="side-nav"><button className={`nav-item ${activeView === 'overview' ? 'active' : ''}`} onClick={showOverview}><Laptop size={16} /> {text.overview}</button><button className={`nav-item ${activeView === 'projects' ? 'active' : ''}`} onClick={() => { setActiveView('projects'); closeDrawer() }}><FolderGit2 size={16} /> {text.projects} <span className="nav-count">{workspaceProjects.length}</span></button><button className={`nav-item ${activeView === 'images' ? 'active' : ''}`} onClick={() => { setActiveView('images'); closeDrawer() }}><Images size={16} /> {language === 'zh' ? '图片' : 'Images'}</button><button className={`nav-item ${activeView === 'activity' ? 'active' : ''}`} onClick={() => { setActiveView('activity'); closeDrawer() }}><Archive size={16} /> {text.activity}</button><button className={`nav-item ${activeView === 'memory' ? 'active' : ''}`} onClick={() => { setActiveView('memory'); closeDrawer() }}><Brain size={16} /> {language === 'zh' ? '共享记忆' : 'Memory'}</button></nav>
+        <nav className="side-nav side-nav-settings"><button className={`nav-item ${activeView === 'agents' ? 'active' : ''}`} onClick={() => { setActiveView('agents'); closeDrawer() }}><Bot size={16} /> {language === 'zh' ? 'Agent 设置' : 'Agent settings'}</button></nav>
+        <div className="project-label"><button className="workspace-toggle" onClick={() => setProjectsExpanded(current => !current)} aria-expanded={projectsExpanded}><ChevronDown size={14} className={projectsExpanded ? '' : 'is-collapsed'} /><span className="eyebrow">{text.workspaces}</span><span className="workspace-count">{workspaceProjects.length}</span></button><button className="tiny-add" onClick={openProjectPicker} aria-label={zh ? '添加项目' : 'Add project'} title={zh ? '添加项目' : 'Add project'}><Plus size={14} /></button></div>
+        {projectsExpanded && <div className="project-list">{workspaceProjects.map(project => <div className={`project-row ${project.id === localProject?.id ? 'active' : ''}`} key={project.path}><button className="project" onClick={() => { if (project.id !== localProject.id) switchToProject(project); else { setActiveView('projects'); closeDrawer() } }}><span className="repo-icon"><Code2 size={15} /></span><span><strong>{project.name}</strong><small>{project.branch} · {project.clean ? (zh ? '无更改' : 'clean') : (zh ? '有更改' : 'changed')}</small></span>{project.id === localProject?.id && <ChevronRight size={14} />}</button>{workspaceProjects.length > 1 && <button className="remove-project" onClick={() => removeProject(project)} aria-label={`Remove ${project.name}`} title="Remove workspace"><X size={13} /></button>}</div>)}</div>}
+        {tasks.length > 0 && <section className="recent-links">
+          <div className="project-label">
+            <span className="eyebrow">{text.recentTasks}</span>
+            {runningCount > 0 && <span className="active-task-count">{runningCount} {text.running}</span>}
+            <button className="icon-btn" onClick={() => setTaskSearchOpen(true)} aria-label={text.searchTasks}><Search size={16} /></button>
+          </div>
+          {tasks.slice(0, 6).map((task, index) => taskLink(task, index))}
+          {tasks.length > 6 && <button className="all-tasks" onClick={() => setTaskSearchOpen(true)}>{zh ? '全部任务' : 'All tasks'} ({tasks.length}) <ChevronRight size={14} /></button>}
+        </section>}
       </aside>
       {sidebarOpen && <button className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} aria-label="Close workspace menu" />}
 
       <main className={`main-content${activeView === 'agents' ? ' agent-view' : ''} ${activeView === 'projects' ? `project-main-content${taskMaximized ? ' task-maximized' : ''}` : ''}`}>
         {activeView === 'overview' ? <section className="environment-page"><div className="content-header"><div className="breadcrumbs"><span className="muted">{text.overview}</span><ChevronRight size={14} /><strong>Local environment</strong></div><button className="secondary-btn" onClick={loadEnvironment}>Refresh</button></div><section className="project-hero"><div><span className="eyebrow">LOCAL AGENT SETUP</span><h1>Codex & Claude environment</h1><p className="path">Inspect the tools Relay uses on this Mac. Installation runs only when you choose it.</p></div></section>{environmentLoading && !environment ? <p className="environment-loading">Checking local tools…</p> : <><div className="environment-grid">{environment?.tools.map(tool => <article className="environment-card" key={tool.id}><div><span className="eyebrow">AI CODING AGENT</span><h2>{tool.label}</h2><p>{tool.installed ? tool.version ?? 'Installed' : 'Not installed'}</p>{tool.id === 'claude' && tool.installed && <p className="environment-detail">{tool.runtime === 'outdated' ? (language === 'zh' ? `版本过旧，Relay 需要 ${tool.requiredVersion} 或更新版本` : `Older than ${tool.requiredVersion}, the oldest version Relay supports`) : tool.loggedIn ? (language === 'zh' ? `已登录${tool.account ? `（${tool.account}）` : ''}` : `Signed in${tool.account ? ` (${tool.account})` : ''}`) : (language === 'zh' ? '未登录：在终端运行 claude 登录' : 'Not signed in: run claude in a terminal')}</p>}</div><span className={`environment-status ${tool.status ?? (tool.runtime === 'outdated' ? 'missing' : tool.installed ? 'installed' : 'missing')}`}>{tool.status === 'installing' ? 'Installing' : tool.status === 'failed' ? 'Failed' : tool.runtime === 'outdated' ? 'Outdated' : tool.installed ? 'Ready' : 'Missing'}</span>{tool.status === 'failed' && <small className="environment-error">{tool.detail}</small>}<button className={tool.installed && tool.runtime !== 'outdated' ? 'secondary-btn' : 'primary-btn'} disabled={tool.status === 'installing'} onClick={() => (!tool.installed || tool.runtime === 'outdated') && tool.id && installTool(tool.id)}>{tool.status === 'installing' ? 'Installing…' : tool.runtime === 'outdated' ? `Update ${tool.label}` : tool.installed ? 'Installed' : `Install ${tool.label}`}</button></article>)}</div><section className="environment-requirements"><span className="eyebrow">REQUIREMENTS</span>{environment?.requirements.map(item => <div key={item.label}><span>{item.label}</span><strong className={item.installed ? 'ok' : 'missing'}>{item.installed ? item.version ?? 'Ready' : 'Missing'}</strong></div>)}</section><p className="environment-note">After installation, sign in in a local terminal with <code>codex login</code> or <code>claude login</code>. Relay does not store your credentials.</p>{environmentError && <p className="environment-error">{environmentError}</p>}</>}</section> : activeView === 'memory' ? (localProject ? <MemoryPanel projectId={localProject.id} projectName={localProject.name} language={language} reloadKey={memoryReloadKey} notify={notify} /> : <section className="memory-page"><p className="environment-loading">{language === 'zh' ? '请先选择一个项目' : 'Choose a project first'}</p></section>) : activeView === 'images' ? <ProjectImagesPanel projectId={localProject.id} projectName={localProject.name} language={language} notify={notify} /> : activeView === 'activity' ? <section className="activity-page"><div className="content-header"><div className="breadcrumbs"><span className="muted">{text.workspace}</span><ChevronRight size={14} /><strong>{text.activity}</strong></div><button className="secondary-btn" onClick={() => setActivityRefresh(value => value + 1)}>Refresh</button></div><section className="project-hero"><div><span className="eyebrow">LOCAL SESSION FEED</span><h1>{text.activity}</h1><p className="path">Recent messages across tasks in {localProject?.name ?? 'this project'}.</p></div></section>{activityLoading ? <p className="environment-loading">Loading activity…</p> : activityEvents.length ? <div className="activity-feed">{activityEvents.map((event, index) => <article className={`activity-item ${event.role}`} key={`${event.taskId}-${event.createdAt}-${index}`}><div className="activity-marker"><MessageSquare size={15} /></div><div className="activity-body"><div className="activity-meta"><strong>{event.role === 'user' ? 'You' : event.role === 'progress' ? 'Codex activity' : 'Codex'}</strong><time>{formatTime(event.createdAt)}</time></div><button className="activity-task-link" onClick={() => { const index = tasks.findIndex(task => task.id === event.taskId); if (index >= 0) { setActiveTask(index); setActiveView('projects') } }}>{event.taskTitle}</button><div className="markdown-output"><ReactMarkdown remarkPlugins={[remarkGfm]}>{event.text}</ReactMarkdown></div></div></article>)}</div> : <div className="empty-tasks">No task messages yet.</div>}</section> : <>
-        <div className="content-header project-content-header"><div className="breadcrumbs"><span className="muted">{text.projects}</span><ChevronRight size={14} /><strong>{localProject?.name ?? 'Local project'}</strong></div><div className="header-actions"><button className="secondary-btn" onClick={() => setTerminalProjectId(localProject.id)} disabled={terminalOpen}><TerminalSquare size={15} /> {language === 'zh' ? '打开终端' : 'Open terminal'}</button><button className="secondary-btn" onClick={() => void openDeletedTasks()}><Archive size={15} /> {language === 'zh' ? '历史记录' : 'History'}</button><button className="primary-btn" onClick={() => setNewTaskOpen(true)}><Plus size={16} /> {text.newTask}</button></div></div>
-        <section className="project-hero project-page-hero"><div><div className="hero-title"><h1>{localProject?.name ?? 'Local project'}</h1><span className="repo-pill"><FolderGit2 size={13} /> Git repository</span></div><p className="path">{localProject?.path ?? ''}</p></div><div className="branch"><span className="branch-icon">⌘</span> {localProject?.branch ?? '—'} <span className="clean-dot" /> {localProject?.clean ? 'Clean' : 'Changed'}</div></section>
+        <header className="content-header project-content-header">
+          <div className="project-info">
+            <div className="project-name">
+              <h1 title={localProject.name}>{localProject.name}</h1>
+              <span className="branch-name" title={localProject.branch}><GitBranch size={13} />{localProject.branch || '—'}</span>
+              <small className={localProject.clean ? 'clean' : 'changed'}>{localProject.clean ? (zh ? '无更改' : 'Clean') : (zh ? '有更改' : 'Changed')}</small>
+            </div>
+            <p className="path" title={localProject.path}>{localProject.path}</p>
+          </div>
+          <div className="header-actions">
+            <button className="secondary-btn" onClick={() => setTerminalProjectId(localProject.id)} disabled={terminalOpen} aria-label={terminalLabel} title={terminalLabel}><TerminalSquare size={16} /><span>{terminalLabel}</span></button>
+            <button className="secondary-btn" onClick={() => void openDeletedTasks()} aria-label={historyLabel} title={historyLabel}><Archive size={16} /><span>{historyLabel}</span></button>
+            <button className="primary-btn" onClick={() => setNewTaskOpen(true)}><Plus size={17} />{text.newTask}</button>
+          </div>
+        </header>
         {terminalOpen ? <div className="task-preview-workspace">
           <div className="task-preview">
             <div className="preview-top">
@@ -1612,21 +1738,21 @@ function App() {
             </Suspense>
           </div>
         </div> : tasks[activeTask] ? <>
-        <div className="section-heading recent-task-heading"><div><span className="eyebrow">{text.projectActivity}</span><h2>{text.recentTasks}<span className="active-task-count"><span className="pulse" />{tasks.filter(task => task.state === 'running').length} {language === 'zh' ? '运行中' : 'running'}</span></h2></div><div className="recent-task-controls"><label className="recent-task-select-label" title={tasks[activeTask]?.title}><span className="sr-only">{text.recentTasks}</span><select className="recent-task-select desktop-task-select" value={tasks[activeTask] ? String(activeTask) : ''} onChange={event => { const index = Number(event.target.value); if (Number.isInteger(index)) activateTask(index) }} aria-label={text.recentTasks}><option value="" disabled>{language === 'zh' ? '选择任务' : 'Select a task'}</option>{taskSelectOptions.map(({ task, index, selected }) => <option key={`${task.id}-${index}`} value={index}>{taskOptionLabel(task, selected)}</option>)}</select><select className="recent-task-select mobile-task-select" value={tasks[activeTask] ? String(activeTask) : ''} onChange={event => { const index = Number(event.target.value); if (Number.isInteger(index)) activateTask(index) }} aria-label={language === 'zh' ? '选择任务（精简名称）' : 'Select a task (short names)'}><option value="" disabled>{language === 'zh' ? '选择任务' : 'Select a task'}</option>{taskSelectOptions.map(({ task, index, selected }) => <option key={`${task.id}-${index}`} value={index}>{taskOptionLabel(task, selected, true)}</option>)}</select><ChevronDown size={14} /></label><button className={`filter ${taskSearchOpen ? 'active' : ''}`} onClick={() => setTaskSearchOpen(current => !current)} aria-label={text.searchTasks} title={text.searchTasks}><Search size={15} /><span>{text.searchTasks}</span></button></div></div>
-        {taskSearchOpen && <div className="task-search"><Search size={15} /><input autoFocus value={taskQuery} onChange={event => setTaskQuery(event.target.value)} placeholder={text.searchTasks} /><button onClick={() => { setTaskQuery(''); setTaskSearchOpen(false) }} aria-label="Close search"><X size={15} /></button></div>}
-        {activeView === 'projects' && taskControlProps && <details className="task-top-controls mobile-task-controls">
-          <summary>
-            <span>{taskControlProps.agent}</span>
-            <span>{taskControlProps.models.find(item => item.model === taskControlProps.model)?.displayName || taskControlProps.model || (language === 'zh' ? '模型' : 'Model')}</span>
-            {taskControlProps.effort && <span>{taskControlProps.effort}</span>}
-          </summary>
-          <TaskControlRow {...taskControlProps} className="mobile-task-options" />
-        </details>}
         <div className="task-preview-workspace" ref={executionWorkspaceRef}>
             {!executionLogsCollapsed && <><button className="execution-log-backdrop" onClick={collapseExecutionLogs} aria-label={language === 'zh' ? '关闭执行日志' : 'Close execution logs'} /><aside ref={executionLogSidebarRef} className="execution-log-sidebar" style={{ width: executionLogWidth }}><ExecutionLogPanel key={activeTaskId} logs={activeExecutionLogs} taskState={tasks[activeTask].state} language={language} onCollapse={collapseExecutionLogs} /></aside><div className="execution-log-resize" role="separator" tabIndex={0} aria-valuemin={220} aria-valuemax={Math.floor((executionWorkspaceRef.current?.clientWidth ?? window.innerWidth) / 2)} aria-valuenow={executionLogWidth} aria-orientation="vertical" aria-label={language === 'zh' ? '调整日志栏宽度' : 'Resize execution log panel'} onPointerDown={event => { resizingExecutionLogs.current = true; pendingExecutionLogWidth.current = executionLogWidth; event.currentTarget.setPointerCapture(event.pointerId) }} onPointerMove={event => { if (resizingExecutionLogs.current) resizeExecutionLogsTo(event.clientX) }} onPointerUp={event => finishExecutionLogResize(event.clientX)} onPointerCancel={() => finishExecutionLogResize()} onKeyDown={event => { if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return; event.preventDefault(); const maxWidth = Math.floor((executionWorkspaceRef.current?.clientWidth ?? window.innerWidth) / 2); setExecutionLogWidth(width => Math.max(220, Math.min(maxWidth, width + (event.key === 'ArrowRight' ? 16 : -16)))) }} /> </>}
             <div className="task-preview">
-            <div className="preview-top"><div className="preview-title"><span className="eyebrow">{text.selectedTask}</span><div className="preview-task-heading">{taskMaximized && <span className="maximized-project-name" title={localProject?.name ?? 'Local project'}>{localProject?.name ?? 'Local project'}</span>}<h3 title={tasks[activeTask].title}>{truncateTaskTitle(tasks[activeTask].title)}</h3></div></div><div className="preview-actions"><button className="execution-log-toggle" onClick={() => setExecutionLogsCollapsed(current => !current)} aria-expanded={!executionLogsCollapsed} title={language === 'zh' ? '显示或收起执行日志' : 'Show or hide execution logs'}><span>⌁</span>{language === 'zh' ? `日志 ${activeExecutionLogs.length}` : `Logs ${activeExecutionLogs.length}`}</button><button className="task-maximize-toggle" onClick={toggleTaskMaximized} aria-pressed={taskMaximized} aria-label={taskMaximized ? (language === "zh" ? "退出任务专注模式" : "Exit task focus mode") : (language === "zh" ? "最大化当前任务" : "Maximize current task")} title={taskMaximized ? (language === "zh" ? "退出专注模式（Esc）" : "Exit focus mode (Esc)") : (language === "zh" ? "最大化当前任务" : "Maximize current task")}>{taskMaximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button>{(tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval') && <button className="secondary-btn task-interrupt" onClick={() => interruptTask(tasks[activeTask])}><Square size={13} /> {language === 'zh' ? '中断' : 'Interrupt'}</button>}{tasks[activeTask].remoteSessionId && tasks[activeTask].state !== 'running' && tasks[activeTask].state !== 'waiting_for_approval' && <button className="secondary-btn task-interrupt task-compact" onClick={() => compactTask(tasks[activeTask])} title={language === 'zh' ? '把之前的对话总结成摘要，之后每轮读取的上下文更少。压缩本身会消耗一次额度。' : 'Summarize the conversation so later turns read less context. Compacting itself uses some quota.'}><Shrink size={13} /> {language === 'zh' ? '压缩上下文' : 'Compact'}</button>}<button className="icon-btn selected-task-delete" onClick={() => deleteTask(tasks[activeTask], activeTask)} disabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval'} title={language === 'zh' ? '从 Relay 删除任务' : 'Remove task from Relay'} aria-label={language === 'zh' ? `删除 ${tasks[activeTask].title}` : `Delete ${tasks[activeTask].title}`}><Trash2 size={14} /></button></div></div>
-            <div className="preview-agent"><span className={`task-agent ${tasks[activeTask].color}`}>{tasks[activeTask].agent === 'Codex' ? 'C' : '✦'}</span><span>{tasks[activeTask].agent}</span><span className={`status-badge ${tasks[activeTask].state}`}>{tasks[activeTask].state === 'running' ? <><span className="worker-animation" role="img" aria-label="Agent is working">🧑‍🔧<span>🔨</span></span> {statusLabel(tasks[activeTask].state)}</> : statusLabel(tasks[activeTask].state)}</span><TaskDuration task={tasks[activeTask]} language={language} />{tasks[activeTask].handoffTokens ? <span className="handoff-tokens" title={language === 'zh' ? '交接内容和检查点规则的估算 token' : 'Estimated tokens for handoffs and checkpoint rules'}>{language === 'zh' ? '交接' : 'Handoff'} ~{tasks[activeTask].handoffTokens.toLocaleString()} tokens</span> : null}</div>
+            <div className="preview-top"><div className="preview-title">
+              {taskMaximized && <span className="maximized-project-name">{localProject.name}</span>}
+              <h3><button className="task-picker-trigger" onClick={() => setTaskSearchOpen(true)} title={text.searchTasks} aria-haspopup="dialog">
+                <ListFilter size={18} /><span>{selectedTask.title}</span><ChevronDown size={16} />
+              </button></h3>
+            </div><div className="preview-actions"><button className="execution-log-toggle" onClick={() => setExecutionLogsCollapsed(current => !current)} aria-expanded={!executionLogsCollapsed} title={language === 'zh' ? '显示或收起执行日志' : 'Show or hide execution logs'}><ScrollText size={15} />{language === 'zh' ? `日志 ${activeExecutionLogs.length}` : `Logs ${activeExecutionLogs.length}`}</button><button className="task-maximize-toggle" onClick={toggleTaskMaximized} aria-pressed={taskMaximized} aria-label={taskMaximized ? (language === "zh" ? "退出任务专注模式" : "Exit task focus mode") : (language === "zh" ? "最大化当前任务" : "Maximize current task")} title={taskMaximized ? (language === "zh" ? "退出专注模式（Esc）" : "Exit focus mode (Esc)") : (language === "zh" ? "最大化当前任务" : "Maximize current task")}>{taskMaximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button>{(tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval') && <button className="secondary-btn task-interrupt" onClick={() => interruptTask(tasks[activeTask])}><Square size={13} /> {language === 'zh' ? '中断' : 'Interrupt'}</button>}{tasks[activeTask].remoteSessionId && tasks[activeTask].state !== 'running' && tasks[activeTask].state !== 'waiting_for_approval' && <button className="secondary-btn task-interrupt task-compact" onClick={() => compactTask(tasks[activeTask])} title={language === 'zh' ? '把之前的对话总结成摘要，之后每轮读取的上下文更少。压缩本身会消耗一次额度。' : 'Summarize the conversation so later turns read less context. Compacting itself uses some quota.'}><Shrink size={13} /> {language === 'zh' ? '压缩上下文' : 'Compact'}</button>}<button className="icon-btn selected-task-delete" onClick={() => deleteTask(tasks[activeTask], activeTask)} disabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval'} title={language === 'zh' ? '从 Relay 删除任务' : 'Remove task from Relay'} aria-label={language === 'zh' ? `删除 ${tasks[activeTask].title}` : `Delete ${tasks[activeTask].title}`}><Trash2 size={14} /></button></div></div>
+            <div className="preview-agent"><span>{selectedTask.agent}</span>
+              <span role="status" className={`status-badge ${selectedTask.state}`}>
+                {selectedTask.state === 'running' && <TaskActivity />}
+                {statusLabel(selectedTask.state)}
+              </span>
+              <TaskDuration task={tasks[activeTask]} language={language} />{tasks[activeTask].handoffTokens ? <span className="handoff-tokens" title={language === 'zh' ? '交接内容和检查点规则的估算 token' : 'Estimated tokens for handoffs and checkpoint rules'}>{language === 'zh' ? '交接' : 'Handoff'} ~{tasks[activeTask].handoffTokens.toLocaleString()} tokens</span> : null}</div>
             {(tasks[activeTask].pendingApprovals ?? []).map(approval => <ApprovalCard key={approval.id} approval={approval} agent={tasks[activeTask].agent} language={language} onRespond={response => respondToApproval(tasks[activeTask], approval.id, response)} />)}
             {projectInstructions && projectInstructions.taskId === tasks[activeTask].id && <ProjectInstructions
               key={projectInstructions.taskId} taskId={projectInstructions.taskId} status={projectInstructions.status}
@@ -1637,16 +1763,39 @@ function App() {
             />}
             <ChatTranscript key={tasks[activeTask].id} messages={chatMessages} project={localProject} agent={tasks[activeTask].agent} language={language} hasOlder={historyCursor != null} loadingOlder={historyLoading} onLoadOlder={loadOlderTaskHistory} />
             {tasks[activeTask].state === 'failed' && <div className="agent-switch-banner"><span>{language === 'zh' ? `${tasks[activeTask].agent} 没能完成这一轮（例如额度用完）。可以换另一个 Agent 接着做，进度会自动交接。` : `${tasks[activeTask].agent} could not finish this turn (for example, a usage limit). Another agent can continue with a handoff.`}</span><button className="primary-btn" onClick={() => switchAgent(tasks[activeTask].agent === 'Codex' ? 'Claude' : 'Codex')}>{language === 'zh' ? `切换到 ${tasks[activeTask].agent === 'Codex' ? 'Claude' : 'Codex'} 继续` : `Continue with ${tasks[activeTask].agent === 'Codex' ? 'Claude' : 'Codex'}`}</button></div>}
-            {sent && <div className="sent-note"><span className="pulse" /> Message sent to {tasks[activeTask].agent}</div>}
-            <TaskComposer actions={composerActionsRef} agent={tasks[activeTask].agent} accounts={agentAccounts} accountId={tasks[activeTask].accountId ?? (tasks[activeTask].agent === 'Claude' ? 'claude-default' : 'codex-default')} disabled={activeQuotaExhausted || tasks[activeTask].state === 'waiting_for_approval'} quotaBlocked={activeQuotaExhausted} quotaModel={agentModel || (language === 'zh' ? '当前模型' : 'Current model')} language={language} models={agentModels} model={agentModel} modelDisabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval' || agentModels.length === 0} agentSwitchDisabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval'} effortOptions={agentReasoningOptions} effort={agentEffort} effortDisabled={tasks[activeTask].state === 'running' || tasks[activeTask].state === 'waiting_for_approval'} onEffortChange={changeTaskEffort} sendHint={text.sendHint} />
+            {sent && <div className="sent-note"><span className="pulse" /> {zh ? '消息已发送' : `Message sent to ${selectedTask.agent}`}</div>}
+            {taskControlProps && <TaskComposer {...taskControlProps} taskId={selectedTask.id ?? String(activeTask)}
+              disabled={activeQuotaExhausted || selectedTask.state === 'waiting_for_approval'}
+              quotaBlocked={activeQuotaExhausted} quotaModel={agentModel || (zh ? '当前模型' : 'Current model')}
+              sendHint={text.sendHint} />}
             </div>
-        </div></> : <div className="empty-tasks">{language === 'zh' ? '暂无任务' : 'No tasks yet'}</div>}</>}
-        {activeView === 'agents' && <AgentSettingsPage claudeContextWindow={claudeContextWindow} claudeAutoCompactPercent={claudeAutoCompactPercent} onSaveClaudeContext={change => saveProviderSettings(change, language === 'zh' ? 'Claude 上下文设置已保存，下次发送生效' : 'Claude context settings saved for the next turn')} accounts={agentAccounts} language={language} onAccountsChanged={setAgentAccounts} onUseAccount={account => { setNewTaskAgent(account.agent); setNewTaskAccountId(account.id); localStorage.setItem(`relay-${account.agent.toLowerCase()}-account`, account.id); setModelsReloadKey(key => key + 1); notify(language === 'zh' ? `新任务将使用 ${account.name}` : `New tasks will use ${account.name}`) }} deepseekStatus={deepseekStatus} deepseekKeyDraft={deepseekKeyDraft} onDeepseekKeyDraftChange={setDeepseekKeyDraft} onSaveDeepseekKey={saveDeepseekKey} localModelStatus={localModelStatus} onSaveLocalModel={saveLocalModel} localRegressionEnabled={localRegressionEnabled} onLocalRegressionChange={enabled => saveProviderSettings({ localRegressionEnabled: enabled }, enabled ? (language === 'zh' ? '已开启本地提交前回归' : 'Local pre-commit regression enabled') : (language === 'zh' ? '已关闭本地提交前回归' : 'Local pre-commit regression disabled'))} providerSaving={deepseekSaving} checkpointsEnabled={checkpointsEnabled} onCheckpointsChange={enabled => saveProviderSettings({ checkpointsEnabled: enabled }, enabled ? (language === 'zh' ? '已开启交接检查点' : 'Handoff checkpoints on') : (language === 'zh' ? '已关闭交接检查点' : 'Handoff checkpoints off'))} />}
+        </div></> : <div className="empty-session">
+          <MessageSquare size={32} />
+          <h2>{zh ? '开始第一个任务' : 'Start your first task'}</h2>
+          <p>{zh ? '描述你想在这个项目里完成的工作，或从历史记录中继续。' : 'Describe what you want to do in this project or resume a previous session.'}</p>
+          <button className="primary-btn" onClick={() => setNewTaskOpen(true)}><Plus size={16} />{text.newTask}</button>
+        </div>}</>}
+        {activeView === 'agents' && <AgentSettingsPage selectedId={newTaskAccountId} claudeContextWindow={claudeContextWindow} claudeAutoCompactPercent={claudeAutoCompactPercent} onSaveClaudeContext={change => saveProviderSettings(change, language === 'zh' ? 'Claude 上下文设置已保存，下次发送生效' : 'Claude context settings saved for the next turn')} accounts={agentAccounts} language={language} onAccountsChanged={setAgentAccounts} onUseAccount={account => { setNewTaskAgent(account.agent); setNewTaskAccountId(account.id); localStorage.setItem(`relay-${account.agent.toLowerCase()}-account`, account.id); setModelsReloadKey(key => key + 1); notify(language === 'zh' ? `新任务将使用 ${account.name}` : `New tasks will use ${account.name}`) }} deepseekStatus={deepseekStatus} deepseekKeyDraft={deepseekKeyDraft} onDeepseekKeyDraftChange={setDeepseekKeyDraft} onSaveDeepseekKey={saveDeepseekKey} localModelStatus={localModelStatus} onSaveLocalModel={saveLocalModel} localRegressionEnabled={localRegressionEnabled} onLocalRegressionChange={enabled => saveProviderSettings({ localRegressionEnabled: enabled }, enabled ? (language === 'zh' ? '已开启本地提交前回归' : 'Local pre-commit regression enabled') : (language === 'zh' ? '已关闭本地提交前回归' : 'Local pre-commit regression disabled'))} providerSaving={deepseekSaving} checkpointsEnabled={checkpointsEnabled} onCheckpointsChange={enabled => saveProviderSettings({ checkpointsEnabled: enabled }, enabled ? (language === 'zh' ? '已开启交接检查点' : 'Handoff checkpoints on') : (language === 'zh' ? '已关闭交接检查点' : 'Handoff checkpoints off'))} />}
       </main>
     </div>
+    {taskSearchOpen && <dialog className="task-picker" ref={taskPicker} aria-label={text.searchTasks} onClose={() => { setTaskSearchOpen(false); setTaskQuery('') }}
+      onClick={event => { if (event.target === event.currentTarget) event.currentTarget.close() }}>
+      <div>
+        <div className="task-search">
+          <Search size={18} />
+          <input autoFocus value={taskQuery} onChange={event => setTaskQuery(event.target.value)} placeholder={text.searchTasks}
+            onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && matches.length) chooseTask(matches[0]) }} />
+          <button onClick={() => taskPicker.current?.close()} aria-label={zh ? '关闭' : 'Close'}><X size={18} /></button>
+        </div>
+        <div className="task-results">
+          {matches.map(index => taskLink(tasks[index], index, true))}
+          {!matches.length && <p>{zh ? '没有找到匹配的任务' : 'No matching tasks'}</p>}
+        </div>
+      </div>
+    </dialog>}
     {recoverTasksModal}
-    {projectPickerOpen && <div className="modal-backdrop" onClick={() => setProjectPickerOpen(false)}><div className="modal project-picker" onClick={event => event.stopPropagation()}><div className="modal-header"><div><span className="eyebrow">LOCAL PROJECT</span><h2>Choose a Git repository</h2></div><button className="icon-btn" onClick={() => setProjectPickerOpen(false)}><X size={18} /></button></div><p className="picker-path">{directory?.path ?? 'Loading…'}</p>{directory?.parent && <button className="parent-directory" onClick={() => browseDirectory(directory.parent ?? undefined)}>← Parent folder</button>}{projectPickerError && <p className="picker-error">{projectPickerError}</p>}<div className="directory-list">{directory?.items.map(item => <div className="directory-row" key={item.path}><button className="directory-open" onClick={() => browseDirectory(item.path)}><FolderGit2 size={16} /><span>{item.name}</span>{item.isGit && <small>Git repository</small>}</button>{item.isGit && <button className="secondary-btn" onClick={() => selectProject(item.path)}>Select</button>}</div>)}</div><p className="picker-hint">Choose a Git repository to load its local Codex session history.</p></div></div>}
-    {newTaskOpen && <div className="modal-backdrop" onClick={() => setNewTaskOpen(false)}><div className="modal" onClick={event => event.stopPropagation()}><div className="modal-header"><div><span className="eyebrow">NEW SESSION</span><h2>Start a task</h2></div><button className="icon-btn" onClick={() => setNewTaskOpen(false)} aria-label={language === 'zh' ? '关闭' : 'Close'}><X size={18} /></button></div><label>Agent<select value={newTaskAgent} onChange={event => setNewTaskAgent(event.target.value as AgentName)}><option>Codex</option><option>Claude</option></select></label><label>{language === 'zh' ? '账号' : 'Account'}<select aria-label={language === 'zh' ? '账号' : 'Account'} value={newTaskAccountId} disabled={!agentAccounts.some(account => account.agent === newTaskAgent)} onChange={event => { const accountId = event.target.value; setNewTaskAccountId(accountId); localStorage.setItem(`relay-${newTaskAgent.toLowerCase()}-account`, accountId) }}>{agentAccounts.filter(account => account.agent === newTaskAgent).map(account => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>{newTaskAgent === 'Codex' ? <><label>Model<select value={selectedModel} disabled={!models.length} onChange={event => setSelectedModel(event.target.value)}>{models.map(model => <option key={model.model} value={model.model}>{model.displayName || model.model}</option>)}</select></label><label>Reasoning level<select value={selectedEffort} disabled={!reasoningOptions.length} onChange={event => setSelectedEffort(event.target.value)}>{reasoningOptions.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort}>{option.reasoningEffort}</option>)}</select></label></> : <><label>Model<select value={claudeModel} disabled={!claudeModels.length} onChange={event => setSelectedClaudeModel(event.target.value)}>{claudeModels.map(model => <option key={model.model} value={model.model}>{model.displayName || model.model}</option>)}</select></label><label>Reasoning level<select value={claudeEffort} disabled={!claudeReasoningOptions.length} onChange={event => setSelectedClaudeEffort(event.target.value)}>{claudeReasoningOptions.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort}>{option.reasoningEffort}</option>)}</select></label></>}<button className="secondary-btn" onClick={() => { setNewTaskOpen(false); void openDeletedTasks() }}><Archive size={15} /> {language === 'zh' ? '从历史会话继续' : 'Continue from history'}</button><label>Task<textarea autoFocus disabled={newTaskQuotaExhausted} value={newTaskTitle} onChange={event => setNewTaskTitle(event.target.value)} placeholder={`Describe what you want ${newTaskAgent} to do…`} /></label><div className="modal-actions"><button className="secondary-btn" onClick={() => setNewTaskOpen(false)}>Cancel</button><button className="primary-btn" disabled={newTaskQuotaExhausted} onClick={createTask}><Zap size={15} /> Start task</button></div></div></div>}
+    {projectPicker}
+    {newTaskOpen && <div className="modal-backdrop" onClick={() => setNewTaskOpen(false)}><div className="modal" onClick={event => event.stopPropagation()}><div className="modal-header"><div><span className="eyebrow">{localProject.name}</span><h2>{zh ? '新建任务' : 'Start a task'}</h2></div><button className="icon-btn" onClick={() => setNewTaskOpen(false)} aria-label={language === 'zh' ? '关闭' : 'Close'}><X size={18} /></button></div><label>Agent<select value={newTaskAgent} onChange={event => setNewTaskAgent(event.target.value as AgentName)}><option>Codex</option><option>Claude</option></select></label><label>{language === 'zh' ? '账号' : 'Account'}<select aria-label={language === 'zh' ? '账号' : 'Account'} value={newTaskAccountId} disabled={!agentAccounts.some(account => account.agent === newTaskAgent)} onChange={event => { const accountId = event.target.value; setNewTaskAccountId(accountId); localStorage.setItem(`relay-${newTaskAgent.toLowerCase()}-account`, accountId) }}>{agentAccounts.filter(account => account.agent === newTaskAgent).map(account => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>{newTaskAgent === 'Codex' ? <><label>{zh ? '模型' : 'Model'}<select value={selectedModel} disabled={!models.length} onChange={event => setSelectedModel(event.target.value)}>{models.map(model => <option key={model.model} value={model.model}>{model.displayName || model.model}</option>)}</select></label><label>{zh ? '推理强度' : 'Reasoning level'}<select value={selectedEffort} disabled={!reasoningOptions.length} onChange={event => setSelectedEffort(event.target.value)}>{reasoningOptions.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort}>{option.reasoningEffort}</option>)}</select></label></> : <><label>{zh ? '模型' : 'Model'}<select value={claudeModel} disabled={!claudeModels.length} onChange={event => setSelectedClaudeModel(event.target.value)}>{claudeModels.map(model => <option key={model.model} value={model.model}>{model.displayName || model.model}</option>)}</select></label><label>{zh ? '推理强度' : 'Reasoning level'}<select value={claudeEffort} disabled={!claudeReasoningOptions.length} onChange={event => setSelectedClaudeEffort(event.target.value)}>{claudeReasoningOptions.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort}>{option.reasoningEffort}</option>)}</select></label></>}<button className="secondary-btn" onClick={() => { setNewTaskOpen(false); void openDeletedTasks() }}><Archive size={15} /> {language === 'zh' ? '从历史会话继续' : 'Continue from history'}</button><TaskDescription zh={zh} label={text.task} autoFocus disabled={newTaskQuotaExhausted} value={newTaskTitle} onChange={event => setNewTaskTitle(event.target.value)} placeholder={zh ? `描述你想让 ${newTaskAgent} 完成的工作…` : `Describe what you want ${newTaskAgent} to do…`} /><div className="modal-actions"><button className="secondary-btn" onClick={() => setNewTaskOpen(false)}>{text.cancel}</button><button className="primary-btn" disabled={newTaskQuotaExhausted} onClick={createTask}><Zap size={15} /> {zh ? '开始任务' : 'Start task'}</button></div></div></div>}
     {notice && <div className="demo-toast"><span className="pulse" /> {notice}{noticeAction && <button className="toast-action" onClick={noticeAction.run}>{noticeAction.label}</button>}</div>}
   </div>
 }
