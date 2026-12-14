@@ -90,3 +90,40 @@ export function mergeEventSnapshots(snapshot: TranscriptMessage[], live: Transcr
   }
   return merged
 }
+
+// A completed progress event carries the result for its matching start event.
+// Keep separate output streams and never pair commands across turns.
+export function executionLogs(messages: TranscriptMessage[]) {
+  const pending = new Map<string, number>()
+  const rows: Array<TranscriptMessage & { startId?: string }> = []
+  for (const message of messages) {
+    if (message.role === 'user') pending.clear()
+    if (!isExecutionLog(message)) continue
+    if (message.itemId && message.method === 'relay/progress') {
+      if (message.progressState === 'running') pending.set(message.itemId, rows.length)
+      if (message.progressState === 'completed') {
+        const index = pending.get(message.itemId)
+        if (index != null) {
+          rows[index] = { ...message, startId: rows[index].id }
+          pending.delete(message.itemId)
+          continue
+        }
+      }
+    }
+    rows.push(message)
+  }
+  return rows
+}
+
+// Pages are disjoint by sequence. A streamed message can span the page boundary.
+export function prependEventPage(older: TranscriptMessage[], newer: TranscriptMessage[]) {
+  const result = older.map(item => ({ ...item }))
+  for (const item of newer) {
+    const previous = isStreamingDelta(item.method) && item.itemId
+      ? older.findIndex(entry => entry.taskId === item.taskId && entry.method === item.method && entry.itemId === item.itemId && entry.agent === item.agent)
+      : -1
+    if (previous >= 0) result[previous] = { ...result[previous], text: result[previous].text + item.text, createdAt: item.createdAt }
+    else result.push(item)
+  }
+  return result
+}

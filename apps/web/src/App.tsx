@@ -7,11 +7,13 @@ import {
   Code2, FolderGit2, Laptop, PanelLeft, MessageSquare, GitBranch, ArrowUp, ListFilter, ScrollText,
   Images, Maximize2, Minimize2, Plus, Search, Settings, Shrink, Square, TerminalSquare, Trash2, X, Zap,
 } from 'lucide-react'
+import { ExecutionLogPanel } from './ExecutionLogPanel'
+import { TaskActivity, TaskDuration } from './TaskStatus'
 import { MemoryPanel } from './MemoryPanel'
 import { ProjectImagesPanel } from './ProjectImagesPanel'
 import { AgentSettingsPage } from './AgentSettingsPage'
-import { AgentRequestError, apiAgentService, getTaskProjectInstructionContent, getTaskProjectInstructions, getTaskTokenUsage, listAgentAccounts, listClaudeModels, listCodexModels, listTaskEvents, listTaskHistory, requestTaskProjectInstructionReload, type AgentAccount, type CodexModel } from './services/apiAgentService'
-import { chatMessagesWithUsage, isExecutionLog, isFinalAssistantMessage, isStreamingDelta, mergeEventSnapshots, mergeSessionTimeline, type TokenUsage, type TranscriptMessage } from './services/chatTranscript'
+import { AgentRequestError, apiAgentService, getTaskProjectInstructionContent, getTaskProjectInstructions, getTaskTokenUsage, listAgentAccounts, listClaudeModels, listCodexModels, listTaskEventPage, listTaskHistory, requestTaskProjectInstructionReload, type AgentAccount, type CodexModel } from './services/apiAgentService'
+import { executionLogs, chatMessagesWithUsage, type TokenUsage, isExecutionLog, isFinalAssistantMessage, isStreamingDelta, mergeEventSnapshots, mergeSessionTimeline, prependEventPage, type TranscriptMessage } from './services/chatTranscript'
 import { type AgentName, type Task } from './services/agentService'
 import { authenticatedFetch, getRelayAccessToken } from './services/auth'
 import type { PendingApproval, ProjectInstructionContent, ProjectInstructionFile, ProjectInstructionStatus } from '../../../packages/protocol/src/types.js'
@@ -19,8 +21,8 @@ import type { PendingApproval, ProjectInstructionContent, ProjectInstructionFile
 const ProjectTerminal = lazy(() => import('./ProjectTerminal'))
 
 const copy = {
-  en: { workspace: 'WORKSPACE', connected: 'Connected', overview: 'Overview', projects: 'Projects', activity: 'Activity', workspaces: 'WORKSPACES', recentTasks: 'Recent tasks', projectActivity: 'PROJECT ACTIVITY', newTask: 'New task', searchTasks: 'Search tasks', running: 'Running', completed: 'Completed', readingSize: 'READING SIZE', language: 'LANGUAGE', completionSound: 'COMPLETION SOUND', autoApproval: 'Auto-approve eligible requests', autoApprovalHelp: 'Allows commands, reviewed file changes, and current-turn permissions.', autoAcceptDefaultForms: 'Auto-accept forms with defaults', autoAcceptDefaultFormsHelp: 'Submits an MCP form only when every required field has a valid default. Links and Codex questions still need you.', soundEnabled: 'Play when a task finishes', quotaResetSoundEnabled: 'Play when quota resets', soundStyle: 'Sound', chimeSound: 'Chime', bellSound: 'Bell', digitalSound: 'Digital', volume: 'Volume', previewSound: 'Preview sound', task: 'Task', agent: 'Agent', startTask: 'Start task', cancel: 'Cancel', ask: 'Ask', sendHint: 'Enter for new line · Shift + Enter to send', liveOutput: 'LIVE OUTPUT', selectedTask: 'SELECTED TASK' },
-  zh: { workspace: '工作区', connected: '已连接', overview: '概览', projects: '项目', activity: '活动', workspaces: '工作区', recentTasks: '最近任务', projectActivity: '项目动态', newTask: '新建任务', searchTasks: '搜索任务', running: '执行中', completed: '已完成', readingSize: '阅读字号', language: '语言', completionSound: '完成提示音', autoApproval: '自动批准可自动处理的请求', autoApprovalHelp: '自动允许命令、可审阅的文件修改和仅本轮权限。', autoAcceptDefaultForms: '自动接受有默认值的表单', autoAcceptDefaultFormsHelp: '仅当所有必填项都有有效默认值时自动提交 MCP 表单；外链和 Codex 提问仍需你处理。', soundEnabled: '任务完成时播放', quotaResetSoundEnabled: '额度重置时播放', soundStyle: '音效', chimeSound: '清脆', bellSound: '铃声', digitalSound: '电子音', volume: '音量', previewSound: '试听提示音', task: '任务', agent: 'Agent', startTask: '新建任务', cancel: '取消', ask: '向', sendHint: 'Enter 换行 · Shift + Enter 发送', liveOutput: '实时输出', selectedTask: '当前任务' },
+  en: { workspace: 'WORKSPACE', connected: 'Connected', overview: 'Overview', projects: 'Projects', workspaces: 'WORKSPACES', recentTasks: 'Recent tasks', newTask: 'New task', searchTasks: 'Search tasks', running: 'Running', completed: 'Completed', readingSize: 'READING SIZE', language: 'LANGUAGE', completionSound: 'COMPLETION SOUND', autoApproval: 'Auto-approve eligible requests', autoApprovalHelp: 'Allows commands, reviewed file changes, and current-turn permissions.', autoAcceptDefaultForms: 'Auto-accept forms with defaults', autoAcceptDefaultFormsHelp: 'Submits an MCP form only when every required field has a valid default. Links and Codex questions still need you.', soundEnabled: 'Play when a task finishes', quotaResetSoundEnabled: 'Play when quota resets', soundStyle: 'Sound', chimeSound: 'Chime', bellSound: 'Bell', digitalSound: 'Digital', volume: 'Volume', previewSound: 'Preview sound', task: 'Task', agent: 'Agent', startTask: 'Start task', cancel: 'Cancel', ask: 'Ask', sendHint: 'Enter for new line · Shift + Enter to send', liveOutput: 'LIVE OUTPUT', selectedTask: 'SELECTED TASK' },
+  zh: { workspace: '工作区', connected: '已连接', overview: '概览', projects: '项目', workspaces: '工作区', recentTasks: '最近任务', newTask: '新建任务', searchTasks: '搜索任务', running: '执行中', completed: '已完成', readingSize: '阅读字号', language: '语言', completionSound: '完成提示音', autoApproval: '自动批准可自动处理的请求', autoApprovalHelp: '自动允许命令、可审阅的文件修改和仅本轮权限。', autoAcceptDefaultForms: '自动接受有默认值的表单', autoAcceptDefaultFormsHelp: '仅当所有必填项都有有效默认值时自动提交 MCP 表单；外链和 Codex 提问仍需你处理。', soundEnabled: '任务完成时播放', quotaResetSoundEnabled: '额度重置时播放', soundStyle: '音效', chimeSound: '清脆', bellSound: '铃声', digitalSound: '电子音', volume: '音量', previewSound: '试听提示音', task: '任务', agent: 'Agent', startTask: '新建任务', cancel: '取消', ask: '向', sendHint: 'Enter 换行 · Shift + Enter 发送', liveOutput: '实时输出', selectedTask: '当前任务' },
 } as const
 
 /** No resetsAt: the window has not started yet (Claude, right after a reset). */
@@ -54,56 +56,6 @@ const CHAT_HISTORY_PAGE_SIZE = 10
 function formatTime(timestamp: string) {
   return new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(timestamp))
 }
-
-const logLabel = (kind: NonNullable<TranscriptMessage['logType']>, language: 'en' | 'zh') => {
-  const labels = {
-    command: ['Command', '命令'], test: ['Test', '测试'], warning: ['Warning', '警告'],
-    error: ['Error', '错误'], status: ['Status', '状态'], change: ['Changes', '文件变更'], tool: ['Tool', '工具'],
-  } as const
-  return labels[kind][language === 'zh' ? 1 : 0]
-}
-
-const ExecutionLogEntry = memo(function ExecutionLogEntry({ log, kind, language }: { log: TranscriptMessage; kind: NonNullable<TranscriptMessage['logType']>; language: 'en' | 'zh' }) {
-  const summary = log.text.split('\n').find(line => line.trim()) ?? ''
-  return <details className={`execution-log-entry ${kind}`}>
-    <summary><span className={`execution-log-kind ${kind}`}>{logLabel(kind, language)}</span>{log.createdAt && <time>{formatTime(log.createdAt)}</time>}{log.progressState && <span className="execution-log-state">{log.progressState === 'running' ? (language === 'zh' ? '执行中' : 'Running') : (language === 'zh' ? '已结束' : 'Finished')}</span>}<span className="execution-log-summary">{summary}</span></summary>
-    <div className="markdown-output message-markdown execution-log-content"><ReactMarkdown remarkPlugins={[remarkGfm]}>{log.text}</ReactMarkdown></div>
-  </details>
-})
-
-const ExecutionLogPanel = memo(function ExecutionLogPanel({ logs, taskState, language, onCollapse }: { logs: TranscriptMessage[]; taskState: Task['state']; language: 'en' | 'zh'; onCollapse: () => void }) {
-  const logViewport = useRef<HTMLDivElement>(null)
-  const followLatest = useRef(true)
-  const latest = logs.at(-1)
-
-  useEffect(() => {
-    if (followLatest.current && logViewport.current) logViewport.current.scrollTop = logViewport.current.scrollHeight
-  }, [logs.length, latest?.text, latest?.progressState])
-
-  const latestLine = latest?.text.split('\n')[0] ?? ''
-  const latestStatus = taskState === 'running' ? (language === 'zh' ? '执行中' : 'Running')
-    : taskState === 'waiting_for_approval' ? (language === 'zh' ? '等待批准' : 'Waiting for approval')
-      : taskState === 'failed' ? (language === 'zh' ? '失败' : 'Failed')
-        : taskState === 'interrupted' ? (language === 'zh' ? '已中断' : 'Interrupted')
-          : taskState === 'completed' ? (language === 'zh' ? '已完成' : 'Completed')
-            : latest?.progressState === 'running' ? (language === 'zh' ? '执行中' : 'Running')
-              : latest?.progressState === 'completed' ? (language === 'zh' ? '已完成' : 'Completed')
-                : (language === 'zh' ? '执行记录' : 'Activity')
-
-  return <section className="execution-log-panel">
-    <header className="execution-log-header"><div className="execution-log-title"><ScrollText size={15} /><strong>{language === 'zh' ? '执行日志' : 'Execution log'}</strong><span className="execution-log-count">{logs.length}</span></div><button className="execution-log-collapse" onClick={onCollapse} aria-label={language === 'zh' ? '收起执行日志' : 'Collapse execution logs'} title={language === 'zh' ? '收起日志栏' : 'Collapse log panel'}><ChevronRight size={15} /></button><span className={`execution-log-status ${latest?.logType ?? 'status'}`}>{latestStatus}</span></header>
-    {latestLine && <div className="execution-log-current">{latestLine}</div>}
-    <div className="execution-log-list" ref={logViewport} onScroll={event => {
-      const element = event.currentTarget
-      followLatest.current = element.scrollHeight - element.scrollTop - element.clientHeight < 28
-    }}>
-      {logs.length ? logs.map((log, index) => {
-        const kind = log.logType ?? (log.eventType === 'error' ? 'error' : 'status')
-        return <ExecutionLogEntry key={log.id ?? `${log.taskId}-${log.createdAt}-${index}`} log={log} kind={kind} language={language} />
-      }) : <div className="execution-log-empty">{language === 'zh' ? '此任务暂无执行日志' : 'No execution logs for this task yet.'}</div>}
-    </div>
-  </section>
-})
 
 const ChatMessage = memo(function ChatMessage({ message, agent, language, project }: { project: FileProject; message: TranscriptMessage; agent: AgentName; language: 'en' | 'zh' }) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
@@ -174,7 +126,7 @@ const ChatTranscript = memo(function ChatTranscript({ messages, agent, language,
     return () => observer.disconnect()
   }, [hasMessages])
 
-  if (!hasMessages) return null
+  if (!hasMessages && !hasOlder) return null
   return <div className="chat-transcript" ref={transcriptRef} onScroll={event => {
     const element = event.currentTarget
     followLatest.current = element.scrollHeight - element.scrollTop - element.clientHeight < 28
@@ -184,7 +136,7 @@ const ChatTranscript = memo(function ChatTranscript({ messages, agent, language,
       onLoadOlder()
     }
     if (element.scrollTop > 80) loadRequested.current = false
-  }}>{loadingOlder && <div className="history-loading-indicator">{language === 'zh' ? '正在加载更早的消息…' : 'Loading earlier messages…'}</div>}{chatMessages.map((message, index) => <ChatMessage key={message.id ?? `${message.role}-${index}`} message={message} agent={agent} language={language} project={project} />)}</div>
+  }}>{hasOlder && !loadingOlder && <button className="secondary-btn" onClick={onLoadOlder}>{language === 'zh' ? '加载更早的消息' : 'Load earlier messages'}</button>}{loadingOlder && <div className="history-loading-indicator">{language === 'zh' ? '正在加载更早的消息…' : 'Loading earlier messages…'}</div>}{chatMessages.map((message, index) => <ChatMessage key={message.id ?? `${message.role}-${index}`} message={message} agent={agent} language={language} project={project} />)}</div>
 })
 
 function ProjectInstructionPreview({ taskId, file, refreshKey, language }: {
@@ -299,31 +251,6 @@ const RateLimitStatus = memo(function RateLimitStatus({ rateLimit, agent, langua
     </span>
   }
   return <div className="topbar-token"><span className="quota-agent">{agent}</span>{renderWindow('5h', rateLimit.primary)}{rateLimit.secondary && renderWindow('7d', rateLimit.secondary)}</div>
-})
-
-function TaskActivity() {
-  return <span className="task-activity" aria-hidden="true"><i /><i /><i /><i /></span>
-}
-
-const TaskDuration = memo(function TaskDuration({ task, language }: { task: Task; language: 'en' | 'zh' }) {
-  const [now, setNow] = useState(Date.now())
-  useEffect(() => {
-    if (task.state !== 'running') return
-    const ticker = window.setInterval(() => setNow(Date.now()), 1_000)
-    return () => window.clearInterval(ticker)
-  }, [task.state])
-
-  if (task.executionDurationMs == null) return <span className="task-duration">{language === 'zh' ? '用时 未记录' : 'Duration Not recorded'}</span>
-  const startedAt = task.executionStartedAt ? Date.parse(task.executionStartedAt) : NaN
-  const elapsed = task.executionDurationMs + (Number.isFinite(startedAt) && task.state === 'running' ? Math.max(0, now - startedAt) : 0)
-  const seconds = Math.floor(elapsed / 1_000)
-  const minutes = Math.floor(seconds / 60)
-  const hours = Math.floor(minutes / 60)
-  const days = Math.floor(hours / 24)
-  const duration = language === 'zh'
-    ? days ? `${days}天${hours % 24}小时` : hours ? `${hours}小时${minutes % 60}分` : minutes ? `${minutes}分${seconds % 60}秒` : `${seconds}秒`
-    : days ? `${days}d ${hours % 24}h` : hours ? `${hours}h ${minutes % 60}m` : minutes ? `${minutes}m ${seconds % 60}s` : `${seconds}s`
-  return <span className="task-duration">{language === 'zh' ? '用时' : 'Duration'} {duration}</span>
 })
 
 function appendLiveEvent(current: TranscriptMessage[], incoming: TranscriptMessage): TranscriptMessage[] {
@@ -489,7 +416,7 @@ function App() {
   const collapseExecutionLogs = useCallback(() => setExecutionLogsCollapsed(true), [])
   const [executionLogWidth, setExecutionLogWidth] = useState(() => {
     const savedWidth = Number(localStorage.getItem('relay-execution-log-width'))
-    return Number.isFinite(savedWidth) && savedWidth >= 220 ? Math.min(savedWidth, Math.max(220, window.innerWidth / 2)) : 310
+    return Number.isFinite(savedWidth) && savedWidth >= 220 ? Math.min(savedWidth, Math.max(220, window.innerWidth / 2)) : 360
   })
   const executionWorkspaceRef = useRef<HTMLDivElement>(null)
   const executionLogSidebarRef = useRef<HTMLElement>(null)
@@ -602,16 +529,16 @@ function App() {
   const [projectInstructions, setProjectInstructions] = useState<{ taskId: string; status: ProjectInstructionStatus; refreshKey: number; refreshFailed: boolean } | null>(null)
   const [instructionRefreshKey, setInstructionRefreshKey] = useState(0)
   const [visibleChatCount, setVisibleChatCount] = useState(CHAT_HISTORY_PAGE_SIZE)
+  const [eventCursor, setEventCursor] = useState<number | null>(null)
   const [historyCursor, setHistoryCursor] = useState<string | null>(null)
   const [historyLoading, setHistoryLoading] = useState(false)
-  const [activeView, setActiveView] = useState<'projects' | 'overview' | 'activity' | 'memory' | 'images' | 'agents'>('projects')
+  const [activeView, setActiveView] = useState<'projects' | 'overview' | 'memory' | 'images' | 'agents'>('projects')
   const [memoryReloadKey, setMemoryReloadKey] = useState(0)
-  const [activityEvents, setActivityEvents] = useState<Array<{ taskId: string; taskTitle: string; role: 'user' | 'assistant' | 'progress'; text: string; createdAt: string }>>([])
-  const [activityLoading, setActivityLoading] = useState(false)
-  const [activityRefresh, setActivityRefresh] = useState(0)
   const [environment, setEnvironment] = useState<{ tools: EnvironmentItem[]; requirements: EnvironmentItem[] } | null>(null)
   const [environmentLoading, setEnvironmentLoading] = useState(false)
   const [environmentError, setEnvironmentError] = useState('')
+  const activeProjectIdRef = useRef(localProject?.id)
+  activeProjectIdRef.current = localProject?.id
   const tasksRef = useRef(tasks)
   const activeTaskRef = useRef(activeTask)
   const transcriptLoadRequest = useRef(0)
@@ -793,10 +720,15 @@ function App() {
     const requestId = ++transcriptLoadRequest.current
     setSessionHistory([])
     setHistoryCursor(null)
+    setEventCursor(null)
+    setLiveEvents([])
     setVisibleChatCount(CHAT_HISTORY_PAGE_SIZE)
-    void Promise.allSettled([listTaskEvents(taskId), listTaskHistory(taskId)]).then(([eventsResult, historyResult]) => {
+    void Promise.allSettled([listTaskEventPage(taskId), listTaskHistory(taskId)]).then(([eventsResult, historyResult]) => {
       if (requestId !== transcriptLoadRequest.current || tasksRef.current[activeTaskRef.current]?.id !== taskId) return
-      if (eventsResult.status === 'fulfilled') setLiveEvents(current => mergeEventSnapshots(eventsResult.value, current.filter(event => event.taskId === taskId)))
+      if (eventsResult.status === 'fulfilled') {
+        setEventCursor(eventsResult.value.nextBefore)
+        setLiveEvents(current => mergeEventSnapshots(eventsResult.value.items, current.filter(event => event.taskId === taskId)))
+      }
       if (historyResult.status === 'fulfilled') {
         setSessionHistory(historyResult.value.items)
         setHistoryCursor(historyResult.value.nextCursor)
@@ -810,7 +742,23 @@ function App() {
   const loadOlderTaskHistory = () => {
     const taskId = tasks[activeTask]?.id
     const cursor = historyCursor
-    if (!taskId || cursor == null || historyLoading) return
+    if (!taskId || historyLoading) return
+    if (visibleChatCount < timeline.length) {
+      setVisibleChatCount(count => count + CHAT_HISTORY_PAGE_SIZE)
+      return
+    }
+    if (eventCursor != null) {
+      const requestId = transcriptLoadRequest.current
+      setHistoryLoading(true)
+      void listTaskEventPage(taskId, eventCursor).then(page => {
+        if (requestId !== transcriptLoadRequest.current || tasksRef.current[activeTaskRef.current]?.id !== taskId) return
+        setLiveEvents(current => prependEventPage(page.items, current))
+        setEventCursor(page.nextBefore)
+        setVisibleChatCount(count => count + CHAT_HISTORY_PAGE_SIZE)
+      }).catch(error => notify(error instanceof Error ? error.message : 'Unable to load earlier events')).finally(() => setHistoryLoading(false))
+      return
+    }
+    if (cursor == null) return
     setHistoryLoading(true)
     void listTaskHistory(taskId, cursor).then(page => {
       if (tasksRef.current[activeTaskRef.current]?.id !== taskId) return
@@ -840,19 +788,31 @@ function App() {
       const rememberedProjectId = sessionStorage.getItem('relay-active-project-id')
       const project = loadedProjects.find(item => item.id === rememberedProjectId) ?? loadedProjects[0]
       setLocalProject(project ?? null)
-      if (!project) { setTasks([]); return }
-      sessionStorage.setItem('relay-active-project-id', project.id)
-      const loadedTasks = await apiAgentService.listTasks()
-      if (cancelled || sessionStorage.getItem('relay-active-project-id') !== project.id) return
+      if (!project) setLoading(false)
+    }).catch(error => {
+      if (cancelled) return
+      setLoading(false)
+      notify(error instanceof Error ? error.message : 'Unable to load local projects')
+    })
+    return () => { cancelled = true }
+  }, [])
+
+  useEffect(() => {
+    const projectId = localProject?.id
+    if (!projectId) return
+    sessionStorage.setItem('relay-active-project-id', projectId)
+    let cancelled = false
+    void apiAgentService.listTasks(projectId).then(loadedTasks => {
+      if (cancelled) return
       setTasks(loadedTasks)
       const firstTask = loadedTasks[0]
       if (firstTask?.model) setSelectedModel(firstTask.model)
       if (firstTask?.reasoningEffort) setSelectedEffort(firstTask.reasoningEffort)
     }).catch(error => {
-      if (!cancelled) notify(error instanceof Error ? error.message : 'Unable to load local projects')
+      if (!cancelled) notify(error instanceof Error ? error.message : 'Unable to load local tasks')
     }).finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [])
+  }, [localProject?.id])
 
   useEffect(() => { localStorage.setItem('relay-reading-size', readingSize) }, [readingSize])
   useEffect(() => { localStorage.setItem('relay-execution-log-width', String(executionLogWidth)) }, [executionLogWidth])
@@ -1051,6 +1011,7 @@ function App() {
     let socket: WebSocket | null = null
     let reconnectTimer = 0
     let reconnectDelay = 1_000
+    let reconnecting = false
     let disposed = false
     const syncTaskStatuses = () => {
       if (!projectId) return
@@ -1084,6 +1045,7 @@ function App() {
       nextSocket.onopen = () => { reconnectDelay = 1_000; syncTaskStatuses() }
       nextSocket.onclose = () => {
         if (disposed) return
+        reconnecting = true
         reconnectTimer = window.setTimeout(connect, reconnectDelay)
         reconnectDelay = Math.min(reconnectDelay * 2, 30_000)
       }
@@ -1104,7 +1066,7 @@ function App() {
         projectId?: string
         agent?: AgentName
         accountId?: string
-        sessionId?: string
+        sessionId?: string | null
         model?: string | null
         reasoningEffort?: string | null
         event?: {
@@ -1127,6 +1089,12 @@ function App() {
           }
         }
       }
+        if (disposed || (message.projectId && message.projectId !== projectId)) return
+        if (message.type === 'connection_ready' && reconnecting) {
+          reconnecting = false
+          loadTaskEvents(tasksRef.current[activeTaskRef.current]?.id)
+          setMemoryReloadKey(current => current + 1)
+        }
         if (message.type === 'approval_settings' && message.settings) {
           setAutoApproveConfirmations(message.settings.autoApproveConfirmations === true)
           setAutoAcceptDefaultMcpForms(message.settings.autoAcceptDefaultMcpForms === true)
@@ -1135,8 +1103,8 @@ function App() {
           const active = tasksRef.current[activeTaskRef.current]
           if (!message.accountId || active?.agent !== 'Claude' || (active.accountId ?? 'claude-default') === message.accountId) setClaudeRateLimit(message.rateLimits)
         }
-        if (message.type === 'task_agent_changed' && message.taskId && message.agent) setTasks(current => current.map(task => task.id === message.taskId ? { ...task, agent: message.agent!, accountId: message.accountId ?? task.accountId, color: message.agent === 'Codex' ? 'violet' : 'orange', model: message.model ?? undefined, reasoningEffort: message.reasoningEffort ?? undefined } : task))
-        if (message.type === 'task_session_started' && message.taskId && message.sessionId) setTasks(current => current.map(task => task.id === message.taskId ? { ...task, remoteSessionId: message.sessionId } : task))
+        if (message.type === 'task_agent_changed' && message.taskId && message.agent) setTasks(current => current.map(task => task.id === message.taskId ? { ...task, agent: message.agent!, remoteSessionId: message.sessionId ?? undefined, accountId: message.accountId ?? task.accountId, color: message.agent === 'Codex' ? 'violet' : 'orange', model: message.model ?? undefined, reasoningEffort: message.reasoningEffort ?? undefined } : task))
+        if (message.type === 'task_session_started' && message.taskId && message.sessionId) setTasks(current => current.map(task => task.id === message.taskId ? { ...task, remoteSessionId: message.sessionId ?? undefined } : task))
         if (message.type === 'memory_changed' && message.projectId === projectId) setMemoryReloadKey(current => current + 1)
         if (message.type === 'provider_settings' && message.settings?.deepseek) {
           setClaudeContextWindow(message.settings.claudeContextWindow ?? null)
@@ -1148,10 +1116,14 @@ function App() {
           setModelsReloadKey(current => current + 1)
         }
         if (message.type === 'task_deleted' && message.taskId) {
-          setActiveTask(0)
+          const index = tasksRef.current.findIndex(task => task.id === message.taskId)
+          if (index < 0) return
+          if (index === activeTaskRef.current) {
+            setActiveTask(0)
+            setSessionHistory([])
+          } else if (index < activeTaskRef.current) setActiveTask(current => Math.max(0, current - 1))
           setTasks(current => current.filter(task => task.id !== message.taskId))
           setLiveEvents(current => current.filter(item => item.taskId !== message.taskId))
-          setSessionHistory([])
           return
         }
         if (message.type === 'task_usage' && message.taskId && message.tokenUsage) setTasks(current => current.map(task => task.id === message.taskId ? { ...task, tokenUsage: message.tokenUsage } : task))
@@ -1175,7 +1147,7 @@ function App() {
               ? exhaustedModel.toLowerCase().includes('luna') ? 'Luna 额度已用完，请等待额度重置或切换到其他可用模型。' : `模型 ${exhaustedModel || '当前模型'} 的额度已用完，请切换到 Luna 或等待额度重置。`
               : text
             : text)
-          if (text) queueLiveEvent({ id: message.event.id, taskId: message.event.taskId, text, method, itemId, createdAt: message.event.createdAt, role, agent: message.event.payload?.agent, eventType: message.event.type, logType, progressState: message.event.payload?.progressState, ...(message.event.payload?.tokenUsage ? { tokenUsage: message.event.payload.tokenUsage } : {}) })
+          if (text && message.event.taskId === tasksRef.current[activeTaskRef.current]?.id) queueLiveEvent({ id: message.event.id, taskId: message.event.taskId, text, method, itemId, createdAt: message.event.createdAt, role, agent: message.event.payload?.agent, eventType: message.event.type, logType, progressState: message.event.payload?.progressState, ...(message.event.payload?.tokenUsage ? { tokenUsage: message.event.payload.tokenUsage } : {}) })
       } catch { /* Ignore non-JSON socket messages. */ }
       }
     }
@@ -1223,23 +1195,6 @@ function App() {
       window.clearTimeout(timer)
     }
   }, [activeHistoryTask?.id, activeHistoryTask?.agent, activeHistoryTask?.accountId, activeHistoryTask?.remoteSessionId, activeHistoryTask?.state, instructionRefreshKey])
-
-  const activityTaskKey = tasks.map(task => `${task.id ?? ''}:${task.title}`).join('|')
-  useEffect(() => {
-    if (activeView !== 'activity') return
-    let cancelled = false
-    setActivityLoading(true)
-    void Promise.all(tasks.filter(task => task.id).map(async task => ({ task, events: await listTaskEvents(task.id!) })))
-      .then(results => {
-        if (cancelled) return
-        const items = results.flatMap(({ task, events }) => events.map(event => ({ taskId: task.id!, taskTitle: task.title, role: event.role, text: event.text, createdAt: event.createdAt })))
-        items.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-        setActivityEvents(items)
-      })
-      .catch(error => { if (!cancelled) notify(error instanceof Error ? error.message : 'Unable to load activity') })
-      .finally(() => { if (!cancelled) setActivityLoading(false) })
-    return () => { cancelled = true }
-  }, [activeView, activityRefresh, activityTaskKey])
 
   const notifyAgentError = (error: unknown, fallback: string) => {
     const message = error instanceof Error ? error.message : fallback
@@ -1317,14 +1272,17 @@ function App() {
   }
 
   const createTask = () => {
-    if (!newTaskTitle.trim()) return
+    if (!localProject || !newTaskTitle.trim()) return
+    const onCreated = (task: Task) => {
+      if (activeProjectIdRef.current !== localProject.id) return
+      setTasks(current => [task, ...current.filter(item => item.id !== task.id)])
+      setActiveTask(0)
+      setNewTaskTitle('')
+      setNewTaskOpen(false)
+    }
     if (newTaskAgent === 'Claude') {
-      void apiAgentService.createTask('Claude', newTaskTitle.trim(), claudeModel || undefined, claudeEffort || undefined, newTaskAccountId).then(task => {
-        setTasks(current => [task, ...current])
-        setActiveTask(0)
-        setNewTaskTitle('')
-        setNewTaskOpen(false)
-      }).catch(error => notifyAgentError(error, 'Unable to create task'))
+      void apiAgentService.createTask(localProject.id, 'Claude', newTaskTitle.trim(), claudeModel || undefined, claudeEffort || undefined, newTaskAccountId)
+        .then(onCreated).catch(error => notifyAgentError(error, 'Unable to create task'))
       return
     }
     if (quotaExhausted) return
@@ -1333,12 +1291,8 @@ function App() {
       setSelectedEffort(effectiveEffort)
       notify(language === 'zh' ? '原模型额度已用完，已切换到 Luna' : 'The current model quota is exhausted. Switched to Luna.')
     }
-    void apiAgentService.createTask(newTaskAgent, newTaskTitle.trim(), effectiveModel || undefined, effectiveEffort || undefined, newTaskAccountId).then(task => {
-      setTasks(current => [task, ...current])
-      setActiveTask(0)
-      setNewTaskTitle('')
-      setNewTaskOpen(false)
-    })
+    void apiAgentService.createTask(localProject.id, newTaskAgent, newTaskTitle.trim(), effectiveModel || undefined, effectiveEffort || undefined, newTaskAccountId)
+      .then(onCreated).catch(error => notifyAgentError(error, 'Unable to create task'))
   }
 
   const saveTaskModel = (task: Task, model: string, effort: string) => {
@@ -1445,15 +1399,19 @@ function App() {
     if (!localProject) return
     setRecoverTasksOpen(true)
     setRecoverTasksLoading(true)
-    try { setRecoverableTasks(await apiAgentService.listDeletedTasks(localProject.id)) }
+    try {
+      const deleted = await apiAgentService.listDeletedTasks(localProject.id)
+      if (activeProjectIdRef.current === localProject.id) setRecoverableTasks(deleted)
+    }
     catch (error) { notify(error instanceof Error ? error.message : 'Unable to load Codex history') }
-    finally { setRecoverTasksLoading(false) }
+    finally { if (activeProjectIdRef.current === localProject.id) setRecoverTasksLoading(false) }
   }
 
   const restoreDeletedTask = async (sessionId: string) => {
     if (!localProject) return
     try {
       const restored = await apiAgentService.restoreDeletedTask(localProject.id, sessionId)
+      if (activeProjectIdRef.current !== localProject.id) return
       setTasks(current => [restored, ...current.filter(task => task.id !== restored.id)])
       setActiveTask(0)
       setRecoverableTasks(current => current.filter(item => item.id !== sessionId))
@@ -1571,18 +1529,13 @@ function App() {
   const switchToProject = (project: { id: string; name: string; path: string; branch: string; clean: boolean }) => {
     setActiveView('projects')
     closeDrawer()
-    sessionStorage.setItem('relay-active-project-id', project.id)
     setLocalProject(project)
+    if (activeProjectIdRef.current === project.id) return
     setTasks([])
     setActiveTask(0)
     setLiveEvents([])
     setSessionHistory([])
     setLoading(true)
-    void apiAgentService.listTasks().then(loadedTasks => {
-      setTasks(loadedTasks)
-      if (loadedTasks[0]?.model) setSelectedModel(loadedTasks[0].model)
-      if (loadedTasks[0]?.reasoningEffort) setSelectedEffort(loadedTasks[0].reasoningEffort)
-    }).catch(error => notify(error instanceof Error ? error.message : 'Unable to load local tasks')).finally(() => setLoading(false))
   }
 
   const selectProject = (projectPath: string) => {
@@ -1606,22 +1559,23 @@ function App() {
       const refreshed = await authenticatedFetch('/api/projects').then(result => result.json()) as { items?: Array<{ id: string; name: string; path: string; branch: string; clean: boolean }> }
       const loadedProjects = refreshed.items ?? []
       setWorkspaceProjects(loadedProjects)
-      if (localProject?.id === project.id) {
+      if (activeProjectIdRef.current === project.id) {
         const fallback = loadedProjects[0]
         sessionStorage.removeItem('relay-active-project-id')
         if (fallback) switchToProject(fallback)
-        else { setLocalProject(null); setTasks([]) }
+        else { setLocalProject(null); setTasks([]); setLoading(false) }
       }
     }).catch(error => notify(error instanceof Error ? error.message : 'Unable to remove workspace'))
   }
 
   const activeTaskId = tasks[activeTask]?.id
   const activeLiveEvents = useMemo(() => activeTaskId ? liveEvents.filter(event => event.taskId === activeTaskId) : [], [activeTaskId, liveEvents])
-  const activeExecutionLogs = useMemo(() => activeLiveEvents.filter(isExecutionLog).slice(-100), [activeLiveEvents])
+  const activeExecutionLogs = useMemo(() => executionLogs(activeLiveEvents), [activeLiveEvents])
   // Keep older Codex-only turns, then use timestamped Relay events from the
   // first shared user message onward. This avoids both losing history and
   // appending duplicated older assistant replies at the end.
-  const chatMessages = useMemo(() => chatMessagesWithUsage(mergeSessionTimeline(sessionHistory, activeLiveEvents)).slice(-visibleChatCount), [sessionHistory, activeLiveEvents, visibleChatCount])
+  const timeline = useMemo(() => chatMessagesWithUsage(mergeSessionTimeline(sessionHistory, activeLiveEvents)), [sessionHistory, activeLiveEvents])
+  const chatMessages = useMemo(() => timeline.slice(-visibleChatCount), [timeline, visibleChatCount])
   const selectedTask = tasks[activeTask]
   const taskControlProps: TaskControlProps | null = selectedTask ? {
     actions: composerActionsRef,
@@ -1641,7 +1595,7 @@ function App() {
 
   const zh = language === 'zh'
   const projectPicker = projectPickerOpen && <div className="modal-backdrop" onClick={() => setProjectPickerOpen(false)}><div className="modal project-picker" onClick={event => event.stopPropagation()}><div className="modal-header"><div><span className="eyebrow">{zh ? '本地项目' : 'LOCAL PROJECT'}</span><h2>{zh ? '选择 Git 仓库' : 'Choose a Git repository'}</h2></div><button className="icon-btn" aria-label={zh ? '关闭' : 'Close'} onClick={() => setProjectPickerOpen(false)}><X size={18} /></button></div><p className="picker-path">{directory?.path ?? (zh ? '加载中…' : 'Loading…')}</p>{directory?.parent && <button className="parent-directory" onClick={() => browseDirectory(directory.parent ?? undefined)}>← {zh ? '返回上级目录' : 'Parent folder'}</button>}{projectPickerError && <p className="picker-error">{projectPickerError}</p>}<div className="directory-list">{directory?.items.map(item => <div className="directory-row" key={item.path}><button className="directory-open" onClick={() => browseDirectory(item.path)}><FolderGit2 size={16} /><span>{item.name}</span>{item.isGit && <small>Git repository</small>}</button>{item.isGit && <button className="secondary-btn" onClick={() => selectProject(item.path)}>{zh ? '选择' : 'Select'}</button>}</div>)}</div><p className="picker-hint">{zh ? '点击文件夹浏览目录，选择 Git 仓库后即可加载本地会话。' : 'Choose a Git repository to load its local Codex session history.'}</p></div></div>
-  if (loading) return <div className="loading-screen">{zh ? '正在加载本地任务…' : 'Loading local tasks…'}</div>
+  if (loading && !localProject) return <div className="loading-screen">{zh ? '正在加载本地任务…' : 'Loading local tasks…'}</div>
   if (!localProject) return <div className="loading-screen"><div className="empty-home">
     <img src="/relay-mark.svg" width="64" alt="Relay" />
     <h1>{zh ? '选择本地项目' : 'Choose a local project'}</h1>
@@ -1662,7 +1616,7 @@ function App() {
       aria-current={activeView === 'projects' && !terminalOpen && index === activeTask ? 'true' : undefined}>
       {task.state === 'running' ? <TaskActivity /> : <MessageSquare size={15} />}
       <span>{task.title}</span>
-      {(showStatus || task.state === 'running' || task.state === 'waiting_for_approval') &&
+      {(showStatus || task.state === 'running' || task.state === 'waiting_for_approval' || task.state === 'failed') &&
         <small className={task.state}>{statusLabel(task.state)}</small>}
     </button>
   )
@@ -1678,7 +1632,12 @@ function App() {
         <img src="/relay-mark.svg" alt="" width="40" />Relay<span className="brand-version">v{__RELAY_VERSION__}</span>
         <button className="icon-btn sidebar-toggle" onClick={() => setSidebarOpen(current => !current)} aria-label={sidebarOpen ? 'Collapse workspace sidebar' : 'Expand workspace sidebar'} title={sidebarOpen ? 'Collapse workspace' : 'Expand workspace'}><PanelLeft size={18} /></button>
       </div>
-      <div className="topbar-center"><Laptop size={16} /><span>{machineName}</span></div>
+      <div className="topbar-center">
+        <div className="topbar-machine" title={machineName}><Laptop size={15} /><span>{machineName}</span><ChevronRight size={13} /></div>
+        <div className="topbar-project" title={localProject.path} role="status" aria-label={zh ? '当前项目' : 'Current project'}>
+          <FolderGit2 size={16} /><span dir="auto">{localProject.name}</span>
+        </div>
+      </div>
       {activeAgent === 'Claude'
         ? claudeRateLimit && <RateLimitStatus rateLimit={claudeRateLimit} agent="Claude" language={language} />
         : rateLimit && <RateLimitStatus rateLimit={rateLimit} agent="Codex" language={language} />}
@@ -1687,7 +1646,7 @@ function App() {
 
     <div className="workspace">
       <aside className={`sidebar ${sidebarOpen ? 'is-open' : ''}`}>
-        <nav className="side-nav"><button className={`nav-item ${activeView === 'overview' ? 'active' : ''}`} onClick={showOverview}><Laptop size={16} /> {text.overview}</button><button className={`nav-item ${activeView === 'projects' ? 'active' : ''}`} onClick={() => { setActiveView('projects'); closeDrawer() }}><FolderGit2 size={16} /> {text.projects} <span className="nav-count">{workspaceProjects.length}</span></button><button className={`nav-item ${activeView === 'images' ? 'active' : ''}`} onClick={() => { setActiveView('images'); closeDrawer() }}><Images size={16} /> {language === 'zh' ? '图片' : 'Images'}</button><button className={`nav-item ${activeView === 'activity' ? 'active' : ''}`} onClick={() => { setActiveView('activity'); closeDrawer() }}><Archive size={16} /> {text.activity}</button><button className={`nav-item ${activeView === 'memory' ? 'active' : ''}`} onClick={() => { setActiveView('memory'); closeDrawer() }}><Brain size={16} /> {language === 'zh' ? '共享记忆' : 'Memory'}</button></nav>
+        <nav className="side-nav"><button className={`nav-item ${activeView === 'overview' ? 'active' : ''}`} onClick={showOverview}><Laptop size={16} /> {text.overview}</button><button className={`nav-item ${activeView === 'projects' ? 'active' : ''}`} onClick={() => { setActiveView('projects'); closeDrawer() }}><FolderGit2 size={16} /> {text.projects} <span className="nav-count">{workspaceProjects.length}</span></button><button className={`nav-item ${activeView === 'images' ? 'active' : ''}`} onClick={() => { setActiveView('images'); closeDrawer() }}><Images size={16} /> {language === 'zh' ? '图片' : 'Images'}</button><button className={`nav-item ${activeView === 'memory' ? 'active' : ''}`} onClick={() => { setActiveView('memory'); closeDrawer() }}><Brain size={16} /> {language === 'zh' ? '共享记忆' : 'Memory'}</button></nav>
         <nav className="side-nav side-nav-settings"><button className={`nav-item ${activeView === 'agents' ? 'active' : ''}`} onClick={() => { setActiveView('agents'); closeDrawer() }}><Bot size={16} /> {language === 'zh' ? 'Agent 设置' : 'Agent settings'}</button></nav>
         <div className="project-label"><button className="workspace-toggle" onClick={() => setProjectsExpanded(current => !current)} aria-expanded={projectsExpanded}><ChevronDown size={14} className={projectsExpanded ? '' : 'is-collapsed'} /><span className="eyebrow">{text.workspaces}</span><span className="workspace-count">{workspaceProjects.length}</span></button><button className="tiny-add" onClick={openProjectPicker} aria-label={zh ? '添加项目' : 'Add project'} title={zh ? '添加项目' : 'Add project'}><Plus size={14} /></button></div>
         {projectsExpanded && <div className="project-list">{workspaceProjects.map(project => <div className={`project-row ${project.id === localProject?.id ? 'active' : ''}`} key={project.path}><button className="project" onClick={() => { if (project.id !== localProject.id) switchToProject(project); else { setActiveView('projects'); closeDrawer() } }}><span className="repo-icon"><Code2 size={15} /></span><span><strong>{project.name}</strong><small>{project.branch} · {project.clean ? (zh ? '无更改' : 'clean') : (zh ? '有更改' : 'changed')}</small></span>{project.id === localProject?.id && <ChevronRight size={14} />}</button>{workspaceProjects.length > 1 && <button className="remove-project" onClick={() => removeProject(project)} aria-label={`Remove ${project.name}`} title="Remove workspace"><X size={13} /></button>}</div>)}</div>}
@@ -1704,7 +1663,8 @@ function App() {
       {sidebarOpen && <button className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} aria-label="Close workspace menu" />}
 
       <main className={`main-content${activeView === 'agents' ? ' agent-view' : ''} ${activeView === 'projects' ? `project-main-content${taskMaximized ? ' task-maximized' : ''}` : ''}`}>
-        {activeView === 'overview' ? <section className="environment-page"><div className="content-header"><div className="breadcrumbs"><span className="muted">{text.overview}</span><ChevronRight size={14} /><strong>Local environment</strong></div><button className="secondary-btn" onClick={loadEnvironment}>Refresh</button></div><section className="project-hero"><div><span className="eyebrow">LOCAL AGENT SETUP</span><h1>Codex & Claude environment</h1><p className="path">Inspect the tools Relay uses on this Mac. Installation runs only when you choose it.</p></div></section>{environmentLoading && !environment ? <p className="environment-loading">Checking local tools…</p> : <><div className="environment-grid">{environment?.tools.map(tool => <article className="environment-card" key={tool.id}><div><span className="eyebrow">AI CODING AGENT</span><h2>{tool.label}</h2><p>{tool.installed ? tool.version ?? 'Installed' : 'Not installed'}</p>{tool.id === 'claude' && tool.installed && <p className="environment-detail">{tool.runtime === 'outdated' ? (language === 'zh' ? `版本过旧，Relay 需要 ${tool.requiredVersion} 或更新版本` : `Older than ${tool.requiredVersion}, the oldest version Relay supports`) : tool.loggedIn ? (language === 'zh' ? `已登录${tool.account ? `（${tool.account}）` : ''}` : `Signed in${tool.account ? ` (${tool.account})` : ''}`) : (language === 'zh' ? '未登录：在终端运行 claude 登录' : 'Not signed in: run claude in a terminal')}</p>}</div><span className={`environment-status ${tool.status ?? (tool.runtime === 'outdated' ? 'missing' : tool.installed ? 'installed' : 'missing')}`}>{tool.status === 'installing' ? 'Installing' : tool.status === 'failed' ? 'Failed' : tool.runtime === 'outdated' ? 'Outdated' : tool.installed ? 'Ready' : 'Missing'}</span>{tool.status === 'failed' && <small className="environment-error">{tool.detail}</small>}<button className={tool.installed && tool.runtime !== 'outdated' ? 'secondary-btn' : 'primary-btn'} disabled={tool.status === 'installing'} onClick={() => (!tool.installed || tool.runtime === 'outdated') && tool.id && installTool(tool.id)}>{tool.status === 'installing' ? 'Installing…' : tool.runtime === 'outdated' ? `Update ${tool.label}` : tool.installed ? 'Installed' : `Install ${tool.label}`}</button></article>)}</div><section className="environment-requirements"><span className="eyebrow">REQUIREMENTS</span>{environment?.requirements.map(item => <div key={item.label}><span>{item.label}</span><strong className={item.installed ? 'ok' : 'missing'}>{item.installed ? item.version ?? 'Ready' : 'Missing'}</strong></div>)}</section><p className="environment-note">After installation, sign in in a local terminal with <code>codex login</code> or <code>claude login</code>. Relay does not store your credentials.</p>{environmentError && <p className="environment-error">{environmentError}</p>}</>}</section> : activeView === 'memory' ? (localProject ? <MemoryPanel projectId={localProject.id} projectName={localProject.name} language={language} reloadKey={memoryReloadKey} notify={notify} /> : <section className="memory-page"><p className="environment-loading">{language === 'zh' ? '请先选择一个项目' : 'Choose a project first'}</p></section>) : activeView === 'images' ? <ProjectImagesPanel projectId={localProject.id} projectName={localProject.name} language={language} notify={notify} /> : activeView === 'activity' ? <section className="activity-page"><div className="content-header"><div className="breadcrumbs"><span className="muted">{text.workspace}</span><ChevronRight size={14} /><strong>{text.activity}</strong></div><button className="secondary-btn" onClick={() => setActivityRefresh(value => value + 1)}>Refresh</button></div><section className="project-hero"><div><span className="eyebrow">LOCAL SESSION FEED</span><h1>{text.activity}</h1><p className="path">Recent messages across tasks in {localProject?.name ?? 'this project'}.</p></div></section>{activityLoading ? <p className="environment-loading">Loading activity…</p> : activityEvents.length ? <div className="activity-feed">{activityEvents.map((event, index) => <article className={`activity-item ${event.role}`} key={`${event.taskId}-${event.createdAt}-${index}`}><div className="activity-marker"><MessageSquare size={15} /></div><div className="activity-body"><div className="activity-meta"><strong>{event.role === 'user' ? 'You' : event.role === 'progress' ? 'Codex activity' : 'Codex'}</strong><time>{formatTime(event.createdAt)}</time></div><button className="activity-task-link" onClick={() => { const index = tasks.findIndex(task => task.id === event.taskId); if (index >= 0) { setActiveTask(index); setActiveView('projects') } }}>{event.taskTitle}</button><div className="markdown-output"><ReactMarkdown remarkPlugins={[remarkGfm]}>{event.text}</ReactMarkdown></div></div></article>)}</div> : <div className="empty-tasks">No task messages yet.</div>}</section> : <>
+        {loading && activeView === 'projects' ? <p className="environment-loading" role="status">{zh ? '正在加载本地任务…' : 'Loading local tasks…'}</p>
+          : activeView === 'overview' ? <section className="environment-page"><div className="content-header"><div className="breadcrumbs"><span className="muted">{text.overview}</span><ChevronRight size={14} /><strong>Local environment</strong></div><button className="secondary-btn" onClick={loadEnvironment}>Refresh</button></div><section className="project-hero"><div><span className="eyebrow">LOCAL AGENT SETUP</span><h1>Codex & Claude environment</h1><p className="path">Inspect the tools Relay uses on this Mac. Installation runs only when you choose it.</p></div></section>{environmentLoading && !environment ? <p className="environment-loading">Checking local tools…</p> : <><div className="environment-grid">{environment?.tools.map(tool => <article className="environment-card" key={tool.id}><div><span className="eyebrow">AI CODING AGENT</span><h2>{tool.label}</h2><p>{tool.installed ? tool.version ?? 'Installed' : 'Not installed'}</p>{tool.id === 'claude' && tool.installed && <p className="environment-detail">{tool.runtime === 'outdated' ? (language === 'zh' ? `版本过旧，Relay 需要 ${tool.requiredVersion} 或更新版本` : `Older than ${tool.requiredVersion}, the oldest version Relay supports`) : tool.loggedIn ? (language === 'zh' ? `已登录${tool.account ? `（${tool.account}）` : ''}` : `Signed in${tool.account ? ` (${tool.account})` : ''}`) : (language === 'zh' ? '未登录：在终端运行 claude 登录' : 'Not signed in: run claude in a terminal')}</p>}</div><span className={`environment-status ${tool.status ?? (tool.runtime === 'outdated' ? 'missing' : tool.installed ? 'installed' : 'missing')}`}>{tool.status === 'installing' ? 'Installing' : tool.status === 'failed' ? 'Failed' : tool.runtime === 'outdated' ? 'Outdated' : tool.installed ? 'Ready' : 'Missing'}</span>{tool.status === 'failed' && <small className="environment-error">{tool.detail}</small>}<button className={tool.installed && tool.runtime !== 'outdated' ? 'secondary-btn' : 'primary-btn'} disabled={tool.status === 'installing'} onClick={() => (!tool.installed || tool.runtime === 'outdated') && tool.id && installTool(tool.id)}>{tool.status === 'installing' ? 'Installing…' : tool.runtime === 'outdated' ? `Update ${tool.label}` : tool.installed ? 'Installed' : `Install ${tool.label}`}</button></article>)}</div><section className="environment-requirements"><span className="eyebrow">REQUIREMENTS</span>{environment?.requirements.map(item => <div key={item.label}><span>{item.label}</span><strong className={item.installed ? 'ok' : 'missing'}>{item.installed ? item.version ?? 'Ready' : 'Missing'}</strong></div>)}</section><p className="environment-note">After installation, sign in in a local terminal with <code>codex login</code> or <code>claude login</code>. Relay does not store your credentials.</p>{environmentError && <p className="environment-error">{environmentError}</p>}</>}</section> : activeView === 'memory' ? (localProject ? <MemoryPanel key={localProject.id} projectId={localProject.id} projectName={localProject.name} language={language} reloadKey={memoryReloadKey} notify={notify} /> : <section className="memory-page"><p className="environment-loading">{language === 'zh' ? '请先选择一个项目' : 'Choose a project first'}</p></section>) : activeView === 'images' ? <ProjectImagesPanel projectId={localProject.id} projectName={localProject.name} language={language} notify={notify} /> : <>
         <header className="content-header project-content-header">
           <div className="project-info">
             <div className="project-name">
@@ -1739,7 +1699,7 @@ function App() {
           </div>
         </div> : tasks[activeTask] ? <>
         <div className="task-preview-workspace" ref={executionWorkspaceRef}>
-            {!executionLogsCollapsed && <><button className="execution-log-backdrop" onClick={collapseExecutionLogs} aria-label={language === 'zh' ? '关闭执行日志' : 'Close execution logs'} /><aside ref={executionLogSidebarRef} className="execution-log-sidebar" style={{ width: executionLogWidth }}><ExecutionLogPanel key={activeTaskId} logs={activeExecutionLogs} taskState={tasks[activeTask].state} language={language} onCollapse={collapseExecutionLogs} /></aside><div className="execution-log-resize" role="separator" tabIndex={0} aria-valuemin={220} aria-valuemax={Math.floor((executionWorkspaceRef.current?.clientWidth ?? window.innerWidth) / 2)} aria-valuenow={executionLogWidth} aria-orientation="vertical" aria-label={language === 'zh' ? '调整日志栏宽度' : 'Resize execution log panel'} onPointerDown={event => { resizingExecutionLogs.current = true; pendingExecutionLogWidth.current = executionLogWidth; event.currentTarget.setPointerCapture(event.pointerId) }} onPointerMove={event => { if (resizingExecutionLogs.current) resizeExecutionLogsTo(event.clientX) }} onPointerUp={event => finishExecutionLogResize(event.clientX)} onPointerCancel={() => finishExecutionLogResize()} onKeyDown={event => { if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return; event.preventDefault(); const maxWidth = Math.floor((executionWorkspaceRef.current?.clientWidth ?? window.innerWidth) / 2); setExecutionLogWidth(width => Math.max(220, Math.min(maxWidth, width + (event.key === 'ArrowRight' ? 16 : -16)))) }} /> </>}
+            {!executionLogsCollapsed && <><button className="execution-log-backdrop" onClick={collapseExecutionLogs} aria-label={language === 'zh' ? '关闭执行日志' : 'Close execution logs'} /><aside ref={executionLogSidebarRef} className="execution-log-sidebar" style={{ width: executionLogWidth }}><ExecutionLogPanel key={activeTaskId} logs={activeExecutionLogs} taskState={tasks[activeTask].state} statusLabel={statusLabel(tasks[activeTask].state)} language={language} onCollapse={collapseExecutionLogs} /></aside><div className="execution-log-resize" role="separator" tabIndex={0} aria-valuemin={220} aria-valuemax={Math.floor((executionWorkspaceRef.current?.clientWidth ?? window.innerWidth) / 2)} aria-valuenow={executionLogWidth} aria-orientation="vertical" aria-label={language === 'zh' ? '调整日志栏宽度' : 'Resize execution log panel'} onPointerDown={event => { resizingExecutionLogs.current = true; pendingExecutionLogWidth.current = executionLogWidth; event.currentTarget.setPointerCapture(event.pointerId) }} onPointerMove={event => { if (resizingExecutionLogs.current) resizeExecutionLogsTo(event.clientX) }} onPointerUp={event => finishExecutionLogResize(event.clientX)} onPointerCancel={() => finishExecutionLogResize()} onKeyDown={event => { if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return; event.preventDefault(); const maxWidth = Math.floor((executionWorkspaceRef.current?.clientWidth ?? window.innerWidth) / 2); setExecutionLogWidth(width => Math.max(220, Math.min(maxWidth, width + (event.key === 'ArrowRight' ? 16 : -16)))) }} /> </>}
             <div className="task-preview">
             <div className="preview-top"><div className="preview-title">
               {taskMaximized && <span className="maximized-project-name">{localProject.name}</span>}
@@ -1755,13 +1715,13 @@ function App() {
               <TaskDuration task={tasks[activeTask]} language={language} />{tasks[activeTask].handoffTokens ? <span className="handoff-tokens" title={language === 'zh' ? '交接内容和检查点规则的估算 token' : 'Estimated tokens for handoffs and checkpoint rules'}>{language === 'zh' ? '交接' : 'Handoff'} ~{tasks[activeTask].handoffTokens.toLocaleString()} tokens</span> : null}</div>
             {(tasks[activeTask].pendingApprovals ?? []).map(approval => <ApprovalCard key={approval.id} approval={approval} agent={tasks[activeTask].agent} language={language} onRespond={response => respondToApproval(tasks[activeTask], approval.id, response)} />)}
             {projectInstructions && projectInstructions.taskId === tasks[activeTask].id && <ProjectInstructions
-              key={projectInstructions.taskId} taskId={projectInstructions.taskId} status={projectInstructions.status}
+              key={`instructions-${projectInstructions.taskId}`} taskId={projectInstructions.taskId} status={projectInstructions.status}
               busy={activeHistoryTask.state === 'running' || activeHistoryTask.state === 'waiting_for_approval'}
               refreshKey={projectInstructions.refreshKey} refreshing={projectInstructions.refreshKey !== instructionRefreshKey}
               refreshFailed={projectInstructions.refreshFailed} onRefresh={() => setInstructionRefreshKey(key => key + 1)}
               language={language}
             />}
-            <ChatTranscript key={tasks[activeTask].id} messages={chatMessages} project={localProject} agent={tasks[activeTask].agent} language={language} hasOlder={historyCursor != null} loadingOlder={historyLoading} onLoadOlder={loadOlderTaskHistory} />
+            <ChatTranscript key={`transcript-${tasks[activeTask].id}`} messages={chatMessages} project={localProject} agent={tasks[activeTask].agent} language={language} hasOlder={historyCursor != null || eventCursor != null || visibleChatCount < timeline.length} loadingOlder={historyLoading} onLoadOlder={loadOlderTaskHistory} />
             {tasks[activeTask].state === 'failed' && <div className="agent-switch-banner"><span>{language === 'zh' ? `${tasks[activeTask].agent} 没能完成这一轮（例如额度用完）。可以换另一个 Agent 接着做，进度会自动交接。` : `${tasks[activeTask].agent} could not finish this turn (for example, a usage limit). Another agent can continue with a handoff.`}</span><button className="primary-btn" onClick={() => switchAgent(tasks[activeTask].agent === 'Codex' ? 'Claude' : 'Codex')}>{language === 'zh' ? `切换到 ${tasks[activeTask].agent === 'Codex' ? 'Claude' : 'Codex'} 继续` : `Continue with ${tasks[activeTask].agent === 'Codex' ? 'Claude' : 'Codex'}`}</button></div>}
             {sent && <div className="sent-note"><span className="pulse" /> {zh ? '消息已发送' : `Message sent to ${selectedTask.agent}`}</div>}
             {taskControlProps && <TaskComposer {...taskControlProps} taskId={selectedTask.id ?? String(activeTask)}

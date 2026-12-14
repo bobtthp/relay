@@ -65,9 +65,22 @@ try {
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     try {
+      const dbPath = path.join(root, entry.name, "tasks.sqlite");
+      if (fs.existsSync(dbPath)) {
+        const { DatabaseSync } = require("node:sqlite");
+        const db = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+          if (db.prepare("PRAGMA user_version").get().user_version === 1) {
+            for (const row of db.prepare("SELECT body FROM tasks WHERE deleted_at IS NULL").all()) {
+              if (["running", "waiting_for_approval"].includes(JSON.parse(row.body).status)) count++;
+            }
+            continue;
+          }
+        } finally { db.close(); }
+      }
       const state = JSON.parse(fs.readFileSync(path.join(root, entry.name, "state.json"), "utf8"));
       count += (state.tasks ?? []).filter(task => task.status === "running" || task.status === "waiting_for_approval").length;
-    } catch { /* Ignore missing or incomplete project caches. */ }
+    } catch (error) { if (error.code !== "ENOENT") { console.error(error); process.exit(1); } }
   }
 } catch { /* No Relay cache exists yet. */ }
 process.stdout.write(String(count));

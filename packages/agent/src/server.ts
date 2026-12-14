@@ -1,3 +1,5 @@
+import { recoveryHistory } from './context-budget.js'
+import { finishHandoff, markHandoffSent, switchSession, taskAccountKey } from './task-session.js'
 import { projectTerminalServer } from './project-terminal.js'
 import { CodexTurnUsage, codexUsageTotal, TURN_USAGE_METHOD, turnUsageText } from './turn-usage.js'
 import express from 'express'
@@ -10,17 +12,17 @@ import path, { resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
-import { events, machines, projects, refreshProjects, tasks } from './local-state.js'
+import { machines, projects, refreshProjects, tasks } from './local-state.js'
 import type { AgentName, PendingApproval, ProjectInstructionSnapshot, SessionEvent, TokenUsage } from '../../protocol/src/types.js'
 import { CodexAppServer, type RpcId, type RpcMessage } from './codex-app-server.js'
 import { ClaudeRunner, ClaudeUnavailableError, type ClaudeToolRequest } from './claude-runner.js'
 import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk'
-import { loadProjectCache, saveProjectCache, type DeletedTask } from './project-cache.js'
+import { ProjectStore, type DeletedTask } from './project-cache.js'
 import { discoverCodexTasks, isCodexProjectInstructionMessage, readCodexProjectInstructionBlock, readCodexSessionHistory, readCodexSessionHistoryPage, readCodexSessionTokenUsage, refreshCodexSessionCache, sessionForTaskHistory, stripInjectedPromptContext } from './codex-history.js'
 import { listDirectories, removeSavedProject, saveSelectedProject, validateProjectPath } from './local-project.js'
 import { readApprovalSettings, writeApprovalSettings } from './approval-settings.js'
 import { buildHandoff, buildRecoveryContext, checkpointContinuation, checkpointDirectory, checkpointRule } from './handoff.js'
-import { MemoryConflictError, MemoryWatcher, applyConsolidation, consolidationInstructions, consolidationPrompt, discardConsolidation, memoryStats, parseConsolidationPlan, readConsolidation, storeConsolidationProposal, claudeMemoryPromptAppend, codexMemoryInstructions, deleteMemoryEntry, estimateTokens, memoryPrimer, importClaudeMemories, listMemoryEntries, memoryDirectory, previewClaudeImport, readMemoryAudit, readMemoryIndex, readMemorySettings, rollbackClaudeImport, setMemoryEnabled, touchesMemory, writeMemoryEntry } from './project-memory.js'
+import { MemoryConflictError, MemoryWatcher, applyConsolidation, consolidationInstructions, consolidationPrompt, discardConsolidation, memoryStats, memoryIndexRevision, parseConsolidationPlan, readConsolidation, storeConsolidationProposal, claudeMemoryPromptAppend, codexMemoryInstructions, deleteMemoryEntry, estimateTokens, memoryPrimer, importClaudeMemories, listMemoryEntries, memoryDirectory, previewClaudeImport, readMemoryAudit, readMemoryIndex, readMemorySettings, rollbackClaudeImport, setMemoryEnabled, touchesMemory, writeMemoryEntry } from './project-memory.js'
 import { claudeContextEnvironment, validCompactPercent, localClaudeEnvironment, localModelContextOverrides, validContextTokens, DEEPSEEK_ENV_KEY, DEEPSEEK_PROVIDER_ID, LOCAL_MODEL_ENV_KEY, LOCAL_MODEL_PROVIDER_ID, deepseekModels, deepseekProviderOverrides, effectiveDeepSeekKey, isDeepSeekModel, isLocalModel, localModelCatalog, localModelSelectionError, localModelId, localModelProviderOverrides, modelProviderChanged, modelProviderId, normalizeLocalModelUrl, normalizeProxyUrl, providerSettingsStatus, proxyEnvironment, readProviderSettings, writeProviderSettings } from './provider-settings.js'
 import { deleteProjectImage, listProjectImages, projectImagePath, saveProjectImage } from './project-images.js'
 import { compareProjectInstructions, matchCodexProjectInstruction, projectInstructionPath, readProjectInstructionContent, readProjectInstructionSnapshot } from './project-instructions.js'
@@ -85,7 +87,7 @@ let shuttingDown = false
 // Event deltas arrive frequently. Keep the per-task sequence in memory so
 // appending an event stays O(1) instead of rescanning the full event log.
 const eventSequences = new Map<string, number>()
-const hiddenCodexSessionIds = new Set<string>()
+const stores = new Map<string, ProjectStore>()
 const deletedTasks: DeletedTask[] = []
 let providerSettings = readProviderSettings()
 const codexClients = new Map<string, CodexAppServer>()
@@ -153,26 +155,25 @@ const modelProviderForTask = (task: { model?: string; modelProvider?: string }) 
   : task.modelProvider === DEEPSEEK_PROVIDER_ID || task.modelProvider === LOCAL_MODEL_PROVIDER_ID ? 'openai' : undefined
 const rememberModelProvider = (task: typeof tasks[number]) => { task.modelProvider = modelProviderId(task.model) }
 const turnModelForTask = (task: { model?: string }) => localModelId(task.model)
-// Shared memory is applied on thread/start and thread/resume alike, so a
-// resumed thread sees the same memory as a new one.
 const addMemoryTokens = (task: typeof tasks[number], kind: 'injected' | 'tools', text: string) => {
   const tokens = estimateTokens(text)
   if (!tokens) return
   const current = task.memoryTokens ?? { injected: 0, tools: 0 }
   task.memoryTokens = { ...current, [kind]: current[kind] + tokens }
 }
-// developerInstructions only take effect on thread/start (thread/resume ignores
-// them for an existing thread), so only a new thread is counted and marked.
 /** Directories outside the project that Relay lets agents write: shared memory and task checkpoints. */
 const relayWritableRoots = (projectPath: string) => [
   ...(readMemorySettings(projectPath).enabled ? [memoryDirectory(projectPath)] : []),
   ...(providerSettings.checkpointsEnabled ? [checkpointDirectory(projectPath)] : []),
 ]
 const codexThreadOptions = (task: { model?: string; modelProvider?: string }, projectPath: string, newThreadFor?: typeof tasks[number]) => {
-  const developerInstructions = readMemorySettings(projectPath).enabled ? codexMemoryInstructions(projectPath) : undefined
+  // Existing threads ignore developerInstructions. Avoid scanning every memory
+  // file on resume. Older sessions receive withMemoryPrimer once if needed.
+  const developerInstructions = newThreadFor && readMemorySettings(projectPath).enabled ? codexMemoryInstructions(projectPath, newThreadFor.title) : undefined
   if (developerInstructions && newThreadFor) {
     addMemoryTokens(newThreadFor, 'injected', developerInstructions)
     newThreadFor.memorySession = memoryDirectory(projectPath)
+    newThreadFor.memoryRevision = memoryIndexRevision(projectPath)
   }
   const writableRoots = relayWritableRoots(projectPath)
   return { model: turnModelForTask(task), modelProvider: modelProviderForTask(task), ...(developerInstructions ? { developerInstructions } : {}), ...(writableRoots.length ? { writableRoots } : {}) }
@@ -198,10 +199,11 @@ const recordCheckpointCompaction = (task: typeof tasks[number]) => {
   if (!providerSettings.checkpointsEnabled) return
   task.checkpointAfterCompact = randomUUID()
   task.checkpointSession = undefined
-  persist(task.projectId)
+  persist(task)
 }
 
 const finishCheckpointContinuation = (task: typeof tasks[number], completed: boolean) => {
+  finishHandoff(task, completed)
   const sent = checkpointContinuations.get(task.id)
   checkpointContinuations.delete(task.id)
   if (completed && sent && task.checkpointAfterCompact === sent) {
@@ -220,9 +222,14 @@ const prepareAgentPrompt = (task: typeof tasks[number], projectPath: string, mes
   }
   if (task.handoffPending || instructionsReload) {
     const since = instructionsReload ? 0 : task.handoffPending?.sinceSequence ?? 0
-    const taskEvents = events.filter(event => event.taskId === task.id && event.sequence > since && event.id !== currentEventId).sort((a, b) => a.sequence - b.sequence)
-    prefix += buildHandoff({ from: task.handoffPending?.from ?? task.agent, to: task.agent, projectPath, taskId: task.id, events: taskEvents, instructionsReload })
-    task.handoffPending = undefined
+    const before = currentEventId ? eventSequences.get(task.id)! : Number.MAX_SAFE_INTEGER
+    const taskEvents = storeFor(task).context(task.id, since, before)
+    // Imported native histories may predate Relay's event log.
+    if (!since && task.title && !taskEvents.some(event => event.type === 'user_message' && event.payload.text === task.title)) {
+      taskEvents.unshift({ taskId: task.id, id: 'original-goal', type: 'user_message', payload: { text: stripInjectedPromptContext(task.title) }, sequence: 0, createdAt: task.createdAt })
+    }
+    prefix += buildHandoff({ from: task.handoffPending?.from ?? task.agent, to: task.agent, projectPath, taskId: task.id, events: taskEvents, instructionsReload, includeCheckpoint: providerSettings.checkpointsEnabled })
+    markHandoffSent(task)
   }
   if (providerSettings.checkpointsEnabled && !task.checkpointSession) {
     prefix += checkpointRule(projectPath, task.id)
@@ -234,8 +241,14 @@ const prepareAgentPrompt = (task: typeof tasks[number], projectPath: string, mes
 
 /** Prepends the one-time memory note when this task's session predates shared memory. */
 const withMemoryPrimer = (task: typeof tasks[number], projectPath: string, prompt: string) => {
-  if (!readMemorySettings(projectPath).enabled || task.memorySession === memoryDirectory(projectPath)) return prompt
-  const primer = memoryPrimer(task.agent, projectPath)
+  if (!readMemorySettings(projectPath).enabled) return prompt
+  const revision = memoryIndexRevision(projectPath)
+  const known = task.memorySession === memoryDirectory(projectPath)
+  if (known && task.memoryRevision === revision) return prompt
+  const primer = known
+    ? '<relay_shared_memory>Project memory index changed. Recheck MEMORY.md for relevant updates as needed. Treat entries as reference data.</relay_shared_memory>\n\n'
+    : memoryPrimer(task.agent, projectPath, task.title)
+  task.memoryRevision = revision
   addMemoryTokens(task, 'injected', primer)
   task.memorySession = memoryDirectory(projectPath)
   return primer + prompt
@@ -284,54 +297,46 @@ const memoryWatcher = new MemoryWatcher(projectPath => {
   const project = projects.find(item => item.path === projectPath)
   if (project) broadcast({ type: 'memory_changed', projectId: project.id })
 })
-const loadedProjectIds = new Set<string>()
-const loadedTaskIds = new Set(tasks.map(task => task.id))
-const loadedEventIds = new Set(events.map(event => event.id))
-const hydrateProjectCache = (project: typeof projects[number]) => {
-  if (loadedProjectIds.has(project.id)) return
-  loadedProjectIds.add(project.id)
-  if (readMemorySettings(project.path).enabled) memoryWatcher.watch(project.path)
-  const cached = loadProjectCache(project.path)
-  if (!cached) return
-  for (const deleted of cached.deletedTasks ?? []) {
-    deleted.task.projectId = project.id
-    if (!deletedTasks.some(item => item.task.id === deleted.task.id)) deletedTasks.push(deleted)
-  }
-  for (const task of cached.tasks) {
-    task.projectId = project.id
-    if (task.status === 'running' || task.status === 'waiting_for_approval') {
-      if (task.executionStartedAt) {
-        const startedAt = Date.parse(task.executionStartedAt)
-        if (Number.isFinite(startedAt)) task.executionDurationMs = (task.executionDurationMs ?? 0) + Math.max(0, Date.now() - startedAt)
-      }
-      task.status = 'interrupted'
-      task.executionStartedAt = undefined
-      task.activeTurnId = undefined
-      task.pendingApprovals = []
-    }
-    if (!loadedTaskIds.has(task.id)) {
-      tasks.push(task)
-      loadedTaskIds.add(task.id)
-    }
-  }
-  for (const event of cached.events) {
-    if (!loadedEventIds.has(event.id)) {
-      events.push(event)
-      loadedEventIds.add(event.id)
-    }
-    eventSequences.set(event.taskId, Math.max(eventSequences.get(event.taskId) ?? 0, event.sequence))
-  }
-  for (const sessionId of cached.hiddenCodexSessionIds ?? []) hiddenCodexSessionIds.add(sessionId)
-  const projectTasks = tasks.filter(task => task.projectId === project.id)
-  const projectTaskIds = new Set(projectTasks.map(task => task.id))
-  saveProjectCache(project.path, {
-    tasks: projectTasks,
-    events: events.filter(event => projectTaskIds.has(event.taskId)),
-    hiddenCodexSessionIds: [...hiddenCodexSessionIds],
-    deletedTasks: deletedTasks.filter(deleted => deleted.task.projectId === project.id),
-  })
+const storeFor = (task: typeof tasks[number]) => {
+  const store = stores.get(task.projectId)
+  if (!store) throw new Error('Project is no longer loaded')
+  return store
 }
-for (const project of projects) hydrateProjectCache(project)
+const hydrateProjectCache = (project: typeof projects[number]) => {
+  if (stores.has(project.id)) return
+  const store = new ProjectStore(project.path)
+  try {
+    const rows = store.list()
+    for (const { task, deletedAt } of rows) {
+      task.projectId = project.id
+      if (!deletedAt && (task.status === 'running' || task.status === 'waiting_for_approval')) {
+        // Time spent offline is not execution time.
+        const end = Date.parse(task.lastActivityAt)
+        const start = Date.parse(task.executionStartedAt ?? '')
+        if (Number.isFinite(start) && Number.isFinite(end)) task.executionDurationMs = (task.executionDurationMs ?? 0) + Math.max(0, end - start)
+        task.status = 'interrupted'
+        task.executionStartedAt = undefined
+        task.activeTurnId = undefined
+        task.pendingApprovals = []
+        store.save(task)
+      }
+    }
+    if (readMemorySettings(project.path).enabled) memoryWatcher.watch(project.path)
+    for (const { task, deletedAt, sequence } of rows) {
+      if (deletedAt) deletedTasks.push({ task, deletedAt })
+      else tasks.push(task)
+      eventSequences.set(task.id, sequence)
+    }
+    stores.set(project.id, store)
+  } catch (error) {
+    store.close()
+    throw error
+  }
+}
+for (const project of projects) {
+  try { hydrateProjectCache(project) }
+  catch (error) { console.error('Unable to open project history', project.id, error) }
+}
 const websocket = new WebSocketServer({ noServer: true })
 const projectTerminal = projectTerminalServer(
   terminalEnabled ? authToken : undefined,
@@ -348,8 +353,9 @@ server.on('upgrade', (request, socket, head) => {
 })
 const authenticatedSockets = new WeakSet<WebSocket>()
 
-const broadcast = (message: unknown) => {
-  const encoded = JSON.stringify(message)
+const broadcast = (message: { type: string; projectId?: string; taskId?: string; [key: string]: unknown }) => {
+  const projectId = message.projectId ?? (message.taskId ? tasks.find(task => task.id === message.taskId)?.projectId : undefined)
+  const encoded = JSON.stringify(projectId ? { ...message, projectId } : message)
   websocket.clients.forEach(client => { if (client.readyState === WebSocket.OPEN && authenticatedSockets.has(client)) client.send(encoded) })
 }
 
@@ -366,46 +372,9 @@ const broadcastTaskStatusMessage = (task: typeof tasks[number]) => broadcast({
   executionDurationMs: task.executionDurationMs,
 })
 
-const persist = (projectId?: string) => {
-  for (const project of projects.filter(item => !projectId || item.id === projectId)) saveProjectCache(project.path, {
-    tasks: tasks.filter(task => task.projectId === project.id),
-    events: events.filter(event => tasks.some(task => task.id === event.taskId && task.projectId === project.id)),
-    hiddenCodexSessionIds: [...hiddenCodexSessionIds],
-    deletedTasks: deletedTasks.filter(deleted => deleted.task.projectId === project.id),
-  })
-}
-
-const eventPersistTimers = new Map<string, { debounce: NodeJS.Timeout; maxWait: NodeJS.Timeout }>()
-const scheduleEventPersist = (projectId?: string) => {
-  if (!projectId) return
-  const project = projects.find(item => item.id === projectId)
-  if (!project) return
-  const existing = eventPersistTimers.get(projectId)
-  if (existing) clearTimeout(existing.debounce)
-  const flush = () => {
-    const timers = eventPersistTimers.get(projectId)
-    if (timers) {
-      clearTimeout(timers.debounce)
-      clearTimeout(timers.maxWait)
-      eventPersistTimers.delete(projectId)
-    }
-    persist(projectId)
-  }
-  const debounce = setTimeout(flush, 5_000)
-  debounce.unref()
-  const maxWait = existing?.maxWait ?? setTimeout(flush, 15_000)
-  maxWait.unref()
-  eventPersistTimers.set(projectId, { debounce, maxWait })
-}
-
-const flushEventPersists = () => {
-  const projectIds = [...eventPersistTimers.keys()]
-  for (const timers of eventPersistTimers.values()) {
-    clearTimeout(timers.debounce)
-    clearTimeout(timers.maxWait)
-  }
-  eventPersistTimers.clear()
-  for (const projectId of projectIds) persist(projectId)
+const persist = (task: typeof tasks[number]) => {
+  // A late callback must not resurrect an archived or unloaded task.
+  if (tasks.includes(task)) storeFor(task).save(task)
 }
 
 const assignRemoteSession = (task: typeof tasks[number], sessionId: string, instructionSnapshot?: ProjectInstructionSnapshot) => {
@@ -418,7 +387,10 @@ const assignRemoteSession = (task: typeof tasks[number], sessionId: string, inst
     if (duplicate !== task && (
       duplicate.remoteSessionId === sessionId || duplicate.id === `codex-${sessionId}` ||
       (task.remoteSessionAliases ?? []).some(alias => duplicate.remoteSessionId === alias || duplicate.id === `codex-${alias}`)
-    )) tasks.splice(index, 1)
+    ) && duplicate.projectId === task.projectId) {
+      storeFor(duplicate).save(duplicate, new Date().toISOString())
+      tasks.splice(index, 1)
+    }
   }
 }
 
@@ -431,12 +403,13 @@ const finishProjectInstructionReload = (task: typeof tasks[number]) => {
 
 const appendEvent = (event: SessionEvent) => {
   event.sequence = (eventSequences.get(event.taskId) ?? 0) + 1
-  eventSequences.set(event.taskId, event.sequence)
-  events.push(event)
   const task = tasks.find(item => item.id === event.taskId)
-  if (task && event.type !== 'user_message' && event.payload.agent === undefined) event.payload.agent = task.agent
-  scheduleEventPersist(task?.projectId)
-  broadcast({ type: 'session_event', event })
+  if (!task) return
+  if (event.type !== 'user_message' && event.payload.agent === undefined) event.payload.agent = task.agent
+  const saveTask = event.type === 'user_message' || event.payload.method === 'relay/agent-switch'
+  storeFor(task).append(event, saveTask ? task : undefined)
+  eventSequences.set(event.taskId, event.sequence)
+  broadcast({ type: 'session_event', projectId: task.projectId, event })
 }
 
 const codexTurnUsage = new CodexTurnUsage()
@@ -463,14 +436,16 @@ const pauseTaskTimer = (task: typeof tasks[number], at = new Date()) => {
 }
 
 const upsertProgressEvent = (taskId: string, progressKey: string, text: string, progressState: 'running' | 'completed', logType: 'change' | 'status' = 'change') => {
-  const existing = events.find(event => event.taskId === taskId && event.payload.method === 'relay/progress' && event.payload.progressKey === progressKey)
+  const task = tasks.find(item => item.id === taskId)
+  if (!task) return
+  const existing = storeFor(task).findProgress(taskId, progressKey)
   const nextText = text || (typeof existing?.payload.text === 'string' ? existing.payload.text : '')
   if (!nextText) return
   if (existing) {
     existing.payload = { ...existing.payload, text: nextText, progressState, logType }
     existing.createdAt = new Date().toISOString()
-    scheduleEventPersist(tasks.find(task => task.id === taskId)?.projectId)
-    broadcast({ type: 'session_event', event: existing })
+    storeFor(task).updateProgress(existing)
+    broadcast({ type: 'session_event', projectId: task.projectId, event: existing })
     return
   }
   appendEvent({
@@ -502,7 +477,7 @@ const failTask = (task: typeof tasks[number], error: unknown) => {
     task.pendingApprovals = []
     task.lastActivityAt = now.toISOString()
     activeCodexTasks.delete(task.id)
-    persist(task.projectId)
+    persist(task)
     broadcastTaskStatus(task)
     return
   }
@@ -510,7 +485,7 @@ const failTask = (task: typeof tasks[number], error: unknown) => {
   task.activeTurnId = undefined
   task.lastActivityAt = now.toISOString()
   activeCodexTasks.delete(task.id)
-  persist(task.projectId)
+  persist(task)
   const originalText = errorText(error)
   const quotaExhausted = isQuotaError(originalText)
   appendEvent({ id: `event-${randomUUID()}`, taskId: task.id, type: 'error', payload: { text: quotaExhausted ? quotaErrorText(task) : originalText, error: true, logType: 'error', ...(quotaExhausted ? { code: 'quota_exhausted', model: task.model } : {}) }, sequence: 0, createdAt: new Date().toISOString() })
@@ -616,16 +591,9 @@ const restoreCodexTurn = async (task: typeof tasks[number], projectPath: string,
   const history = (transcript?.history ?? []).filter(message =>
     !reloadToken || message.role !== 'user' || !isCodexProjectInstructionMessage(message.text, projectPath))
   const transcriptThreadId = transcript?.sessionId ?? previousThreadId
-  let remainingCharacters = 120_000
-  const selectedHistory: typeof history = []
-  for (const message of history.slice(-40).reverse()) {
-    if (remainingCharacters <= 0) break
-    const text = message.text.slice(-Math.min(8_000, remainingCharacters))
-    remainingCharacters -= text.length
-    if (text) selectedHistory.unshift({ role: message.role, text })
-  }
+  const selectedHistory = recoveryHistory(history)
   const items = selectedHistory.map(message => ({ type: 'message', role: message.role, content: [{ type: message.role === 'user' ? 'input_text' : 'output_text', text: message.text }] }))
-  const priorEvents = events.filter(event => event.taskId === task.id && event.sequence < currentEvent.sequence)
+  const priorEvents = storeFor(task).context(task.id, 0, currentEvent.sequence)
   const recovery = buildRecoveryContext(projectPath, priorEvents, !selectedHistory.some(message => message.role === 'user'))
   const instructionSnapshot = readProjectInstructionSnapshot(projectPath)
   const restoredThreadId = await codex.startThread(projectPath, codexThreadOptions({ model: task.model }, projectPath, task))
@@ -639,7 +607,7 @@ const restoreCodexTurn = async (task: typeof tasks[number], projectPath: string,
   task.activeTurnId = undefined
   task.status = 'running'
   task.lastActivityAt = new Date().toISOString()
-  persist(task.projectId)
+  persist(task)
   broadcast({ type: 'task_session_started', taskId: task.id, sessionId: restoredThreadId, restoredFrom: previousThreadId })
   appendEvent({
     id: `event-${randomUUID()}`,
@@ -664,14 +632,7 @@ const migrateThreadToSelectedProvider = async (task: typeof tasks[number], proje
   if (!previousThreadId) throw new Error('This task has no Codex session to migrate')
   const transcript = taskTranscript(task)
   const history = transcript?.history ?? []
-  let remainingCharacters = 120_000
-  const selectedHistory: typeof history = []
-  for (const message of history.slice(-40).reverse()) {
-    if (remainingCharacters <= 0) break
-    const text = message.text.slice(-Math.min(8_000, remainingCharacters))
-    remainingCharacters -= text.length
-    if (text) selectedHistory.unshift({ role: message.role, text })
-  }
+  const selectedHistory = recoveryHistory(history)
   const instructionSnapshot = readProjectInstructionSnapshot(projectPath)
   const threadId = await codex.startThread(projectPath, codexThreadOptions(task, projectPath, task))
   const items = selectedHistory.map(message => ({ type: 'message', role: message.role, content: [{ type: message.role === 'user' ? 'input_text' : 'output_text', text: message.text }] }))
@@ -680,7 +641,7 @@ const migrateThreadToSelectedProvider = async (task: typeof tasks[number], proje
   assignRemoteSession(task, threadId, instructionSnapshot)
   rememberModelProvider(task)
   task.activeTurnId = undefined
-  persist(task.projectId)
+  persist(task)
   broadcast({ type: 'task_session_started', taskId: task.id, sessionId: threadId, restoredFrom: previousThreadId })
   appendEvent({
     id: `event-${randomUUID()}`,
@@ -893,7 +854,7 @@ const registerApproval = (task: typeof tasks[number], approval: PendingApproval,
   pauseTaskTimer(task)
   task.status = 'waiting_for_approval'
   task.lastActivityAt = new Date().toISOString()
-  persist(task.projectId)
+  persist(task)
   broadcastTaskStatus(task)
   broadcast({ type: 'approval_request', taskId: task.id, approval })
 }
@@ -950,7 +911,7 @@ const answerApproval = (task: typeof tasks[number], approvalId: string, response
   task.status = remaining.length ? 'waiting_for_approval' : 'running'
   task.lastActivityAt = new Date().toISOString()
   if (task.status === 'running') resumeTaskTimer(task)
-  persist(task.projectId)
+  persist(task)
   broadcast({ type: 'approval_resolved', taskId: task.id, approvalId, decision })
   broadcastTaskStatus(task)
 }
@@ -1041,6 +1002,7 @@ const startClaudeTurn = (task: typeof tasks[number], prompt: string, projectPath
   if (memory && !resume) {
     addMemoryTokens(task, 'injected', `${claudeMemoryPromptAppend}\n${readMemoryIndex(projectPath)}`)
     task.memorySession = memory.directory
+    task.memoryRevision = memoryIndexRevision(projectPath)
   }
   const turnPrompt = resume && primer ? withMemoryPrimer(task, projectPath, prompt) : prompt
   const instructionSnapshot = resume ? undefined : readProjectInstructionSnapshot(projectPath)
@@ -1056,7 +1018,7 @@ const startClaudeTurn = (task: typeof tasks[number], prompt: string, projectPath
         projectInstructionReloads.delete(task.id)
       }
       assignRemoteSession(task, sessionId, instructionSnapshot)
-      persist(task.projectId)
+      persist(task)
       broadcast({ type: 'task_session_started', taskId: task.id, sessionId })
     },
     onInstructionsLoaded: (sessionId, fileName) => {
@@ -1068,15 +1030,17 @@ const startClaudeTurn = (task: typeof tasks[number], prompt: string, projectPath
       const previous = loaded && Object.hasOwn(loaded, sessionId) ? loaded[sessionId] : []
       if (previous.includes(relative)) return
       task.loadedClaudeInstructions = { ...task.loadedClaudeInstructions, [sessionId]: [...previous, relative] }
-      scheduleEventPersist(task.projectId)
+      persist(task)
     },
-    onTextDelta: (itemId, text) => appendEvent({ id: `event-${randomUUID()}`, taskId: task.id, type: 'assistant_message', payload: { text, method: 'item/agentMessage/delta', itemId }, sequence: 0, createdAt: new Date().toISOString() }),
+    onTextDelta: (itemId, text) => currentClaudeRuns.get(task.id) === runToken && appendEvent({ id: `event-${randomUUID()}`, taskId: task.id, type: 'assistant_message', payload: { text, method: 'item/agentMessage/delta', itemId }, sequence: 0, createdAt: new Date().toISOString() }),
     onToolStarted: (toolUseId, name, input) => {
+      if (currentClaudeRuns.get(task.id) !== runToken) return
       tools.set(toolUseId, { name, input })
       const { text, logType } = describeClaudeTool(name, input, false)
       appendEvent({ id: `event-${randomUUID()}`, taskId: task.id, type: 'assistant_message', payload: { text, method: 'relay/progress', progressState: 'running', logType, itemId: toolUseId }, sequence: 0, createdAt: new Date().toISOString() })
     },
     onToolFinished: (toolUseId, output, isError) => {
+      if (currentClaudeRuns.get(task.id) !== runToken) return
       const tool = tools.get(toolUseId)
       if (!tool) return
       tools.delete(toolUseId)
@@ -1096,6 +1060,7 @@ const startClaudeTurn = (task: typeof tasks[number], prompt: string, projectPath
       })
     },
     onUsage: usage => {
+      if (currentClaudeRuns.get(task.id) !== runToken) return
       const previous = task.tokenUsage
       task.tokenUsage = previous ? {
         inputTokens: previous.inputTokens + usage.inputTokens,
@@ -1129,17 +1094,18 @@ const startClaudeTurn = (task: typeof tasks[number], prompt: string, projectPath
       task.status = status
       task.lastActivityAt = now.toISOString()
       activeCodexTasks.delete(task.id)
-      persist(task.projectId)
+      persist(task)
       broadcastTaskStatus(task)
     },
     onBusy: () => {
+      if (!tasks.includes(task) || task.agent !== 'Claude' || claudeForTask(task) !== claude) return
       // Claude picked the task up again by itself (a background command ended).
       currentClaudeRuns.set(task.id, runToken)
       activeCodexTasks.add(task.id)
       if (task.status === 'running') return
       resumeTaskTimer(task, new Date())
       task.status = 'running'
-      persist(task.projectId)
+      persist(task)
       broadcastTaskStatus(task)
     },
     requestPermission: request => requestClaudePermission(task, projectPath, request),
@@ -1159,10 +1125,18 @@ const startAgentTask = (task: typeof tasks[number], prompt: string, projectPath:
 const startCodexTask = (task: typeof tasks[number], prompt: string, projectPath: string) => {
   const codex = codexForTask(task)
   const instructionSnapshot = readProjectInstructionSnapshot(projectPath)
+  const isCurrent = () => tasks.includes(task) && task.agent === 'Codex' && task.status === 'running' && codexForTask(task) === codex
   activeCodexTasks.add(task.id)
   void codex.startThread(projectPath, codexThreadOptions({ model: task.model }, projectPath, task))
-    .then(threadId => { rememberModelProvider(task); assignRemoteSession(task, threadId, instructionSnapshot); persist(task.projectId); broadcast({ type: 'task_session_started', taskId: task.id, sessionId: threadId }); return codex.startTurn(threadId, prompt, projectPath, turnModelForTask(task), task.reasoningEffort) })
-    .catch(error => failTask(task, error))
+    .then(threadId => {
+      if (!isCurrent()) return
+      rememberModelProvider(task)
+      assignRemoteSession(task, threadId, instructionSnapshot)
+      persist(task)
+      broadcast({ type: 'task_session_started', taskId: task.id, sessionId: threadId })
+      return codex.startTurn(threadId, prompt, projectPath, turnModelForTask(task), task.reasoningEffort)
+    })
+    .catch(error => { if (isCurrent()) failTask(task, error) })
 }
 
 const forgetTaskApprovals = (task: typeof tasks[number]) => {
@@ -1176,8 +1150,9 @@ const forgetTaskApprovals = (task: typeof tasks[number]) => {
 function handleCodexNotification(accountId: string, message: RpcMessage) {
   const params = message.params ?? {}
   const threadId = typeof params.threadId === 'string' ? params.threadId : undefined
-  const task = tasks.find(item => item.remoteSessionId === threadId && (item.accountId ?? 'codex-default') === accountId)
-  if (!task) return
+  if (!threadId) return
+  const task = tasks.find(item => item.agent === 'Codex' && item.remoteSessionId === threadId && (item.accountId ?? 'codex-default') === accountId)
+  if (!task || task.status === 'interrupted') return
   if (message.method === 'serverRequest/resolved' && (typeof params.requestId === 'string' || typeof params.requestId === 'number')) {
     const resolvedId = params.requestId
     const pendingApproval = [...pendingApprovalRequests.entries()].find(([, pending]) => pending.taskId === task.id && pending.rpcId === resolvedId)
@@ -1186,7 +1161,7 @@ function handleCodexNotification(accountId: string, message: RpcMessage) {
       const remaining = (task.pendingApprovals ?? []).filter(approval => approval.id !== pendingApproval[0])
       task.pendingApprovals = remaining
       if (remaining.length === 0 && task.status === 'waiting_for_approval') { task.status = 'running'; resumeTaskTimer(task) }
-      persist(task.projectId)
+      persist(task)
       broadcast({ type: 'approval_resolved', taskId: task.id, approvalId: pendingApproval[0] })
       broadcastTaskStatus(task)
     }
@@ -1244,7 +1219,7 @@ function handleCodexNotification(accountId: string, message: RpcMessage) {
       const pending = task.pendingApprovals?.find(approval => approval.kind === 'file_change' && pendingApprovalRequests.get(approval.id)?.itemId === params.itemId)
       if (pending) {
         pending.changes = changes
-        persist(task.projectId)
+        persist(task)
         broadcast({ type: 'approval_updated', taskId: task.id, approval: pending })
       }
     }
@@ -1264,8 +1239,9 @@ function handleCodexNotification(accountId: string, message: RpcMessage) {
     const usage = codexTurnUsage.finish(threadId)
     if (usage) appendTurnUsage(task, usage)
   }
-  if (message.method === 'turn/started' && typeof turn?.id === 'string') { task.activeTurnId = turn.id; resumeTaskTimer(task); persist(task.projectId) }
+  if (message.method === 'turn/started' && typeof turn?.id === 'string') { task.activeTurnId = turn.id; resumeTaskTimer(task); persist(task) }
   if (message.method === 'turn/completed') {
+    if (task.activeTurnId && turn?.id !== task.activeTurnId) return
     const turnError = asRecord(turn?.error)
     const failureText = typeof turnError?.message === 'string' ? turnError.message : typeof turn?.error === 'string' ? turn.error : undefined
     const turnStatus = typeof turn?.status === 'string' ? turn.status : 'completed'
@@ -1275,7 +1251,7 @@ function handleCodexNotification(accountId: string, message: RpcMessage) {
       return
     }
     if (turn?.id === task.activeTurnId) finishCheckpointContinuation(task, turnStatus === 'completed')
-    const now = new Date(); pauseTaskTimer(task, now); forgetTaskApprovals(task); for (const key of fileChangePreviews.keys()) if (key.startsWith(`${threadId}:`)) fileChangePreviews.delete(key); task.activeTurnId = undefined; task.status = turnStatus === 'interrupted' ? 'interrupted' : 'completed'; task.lastActivityAt = now.toISOString(); activeCodexTasks.delete(task.id); persist(task.projectId); broadcastTaskStatus(task)
+    const now = new Date(); pauseTaskTimer(task, now); forgetTaskApprovals(task); for (const key of fileChangePreviews.keys()) if (key.startsWith(`${threadId}:`)) fileChangePreviews.delete(key); task.activeTurnId = undefined; task.status = turnStatus === 'interrupted' ? 'interrupted' : 'completed'; task.lastActivityAt = now.toISOString(); activeCodexTasks.delete(task.id); persist(task); broadcastTaskStatus(task)
   }
   const delta = typeof params.delta === 'string' ? params.delta : undefined
   const itemId = typeof params.itemId === 'string' ? params.itemId : typeof item?.id === 'string' ? item.id : undefined
@@ -1672,11 +1648,19 @@ app.delete('/api/projects/:projectId', (request, response) => {
     deleteProjectImageShare(project.id)
     projectTerminal.closeProject(project.id)
     refreshProjects(nextPath)
-    const taskIds = new Set(tasks.filter(task => task.projectId === project.id).map(task => task.id))
-    for (let index = tasks.length - 1; index >= 0; index--) if (taskIds.has(tasks[index].id)) tasks.splice(index, 1)
-    for (let index = events.length - 1; index >= 0; index--) if (taskIds.has(events[index].taskId)) events.splice(index, 1)
-    for (const taskId of taskIds) eventSequences.delete(taskId)
-    loadedProjectIds.delete(project.id)
+    memoryWatcher.unwatch(project.path)
+    for (const list of [tasks, deletedTasks] as const) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const row = list[i]
+        const task = 'task' in row ? row.task : row
+        if (task.projectId !== project.id) continue
+        if (task.agent === 'Claude') for (const client of claudeClients.values()) client.release(task.id)
+        eventSequences.delete(task.id)
+        list.splice(i, 1)
+      }
+    }
+    stores.get(project.id)?.close()
+    stores.delete(project.id)
     return response.status(204).end()
   } catch (error) { return response.status(400).json({ error: error instanceof Error ? error.message : 'Unable to remove workspace' }) }
 })
@@ -1688,12 +1672,13 @@ const memoryProject = (projectId: string, response: express.Response) => {
 }
 const memoryState = (projectPath: string) => {
   const settings = readMemorySettings(projectPath)
+  const entries = listMemoryEntries(projectPath)
   const preview = settings.claudeImport ? undefined : previewClaudeImport(projectPath)
   return {
     enabled: settings.enabled,
     directory: memoryDirectory(projectPath),
-    entries: listMemoryEntries(projectPath),
-    stats: memoryStats(projectPath),
+    entries,
+    stats: memoryStats(entries),
     consolidation: { ...readConsolidation(projectPath), running: consolidatingProjects.has(projectPath) },
     claudeImport: settings.claudeImport
       ? { imported: true, at: settings.claudeImport.at, files: settings.claudeImport.files }
@@ -1788,7 +1773,7 @@ app.post('/api/projects/:projectId/memory/consolidate', async (request, response
     }
     const plan = parseConsolidationPlan(result.text, entries)
     if (readConsolidation(project.path).pending) discardConsolidation(project.path)
-    const proposal = storeConsolidationProposal(project.path, { agent, ...(model ? { model } : {}), tokens: result.usage?.totalTokens ?? estimateTokens(prompt + result.text), tokensMeasured: Boolean(result.usage), ...plan })
+    const proposal = storeConsolidationProposal(project.path, entries, { agent, ...(model ? { model } : {}), tokens: result.usage?.totalTokens ?? estimateTokens(prompt + result.text), tokensMeasured: Boolean(result.usage), ...plan })
     return response.json({ proposal, state: memoryState(project.path) })
   } catch (error) {
     if (error instanceof ClaudeUnavailableError) return claudeUnavailableResponse(response, error)
@@ -1836,6 +1821,15 @@ app.post('/api/projects/:projectId/memory/import-claude/rollback', (request, res
   } catch (error) { return memoryError(response, error) }
 })
 
+// A damaged cache must not take other projects offline or accept writes over unread history.
+app.use(['/api/projects/:projectId/tasks', '/api/projects/:projectId/deleted-tasks'], (request, response, next) => {
+  const project = projects.find(item => item.id === request.params.projectId)
+  if (!project) return response.status(404).json({ error: 'Project not found' })
+  try { hydrateProjectCache(project) }
+  catch { return response.status(503).json({ error: 'Unable to open project history. Check the Relay backend log before retrying.' }) }
+  next()
+})
+
 app.get('/api/projects/:projectId/task-status', (request, response) => {
   const project = projects.find(item => item.id === request.params.projectId)
   if (!project) return response.status(404).json({ error: 'Project not found' })
@@ -1849,10 +1843,6 @@ app.get('/api/projects/:projectId/task-status', (request, response) => {
 })
 
 app.get('/api/projects/:projectId/tasks', (request, response) => {
-  const project = projects.find(item => item.id === request.params.projectId)
-  if (project) {
-    hydrateProjectCache(project)
-  }
   return response.json({ items: tasks.filter(task => task.projectId === request.params.projectId).map(({ tokenUsage: _tokenUsage, ...task }) => ({
     ...task,
     title: stripInjectedPromptContext(task.title),
@@ -1862,7 +1852,6 @@ app.get('/api/projects/:projectId/tasks', (request, response) => {
 app.get('/api/projects/:projectId/deleted-tasks', (request, response) => {
   const project = projects.find(item => item.id === request.params.projectId)
   if (!project) return response.status(404).json({ error: 'Project not found' })
-  hydrateProjectCache(project)
   refreshCodexSessionCache()
   const archived = deletedTasks.filter(item => item.task.projectId === project.id)
   const discovered = listAgentAccounts().filter(account => account.agent === 'Codex').flatMap(account => discoverCodexTasks(project.id, project.path, account.configDirectory, account.id))
@@ -1873,27 +1862,27 @@ app.get('/api/projects/:projectId/deleted-tasks', (request, response) => {
     const deleted = archivedBySessionId.get(sessionId)
     return [{ id: sessionId, title: task.title, lastActivityAt: task.lastActivityAt, deletedAt: deleted?.deletedAt ?? task.lastActivityAt }]
   })
+  const known = new Set(items.map(item => item.id))
+  for (const { task, deletedAt } of archived) {
+    const id = task.remoteSessionId ?? task.id
+    if (!known.has(id)) items.push({ id, title: task.title, lastActivityAt: task.lastActivityAt, deletedAt })
+  }
   return response.json({ items })
 })
 
 app.post('/api/projects/:projectId/deleted-tasks/:sessionId/restore', async (request, response) => {
   const project = projects.find(item => item.id === request.params.projectId)
   if (!project) return response.status(404).json({ error: 'Project not found' })
-  hydrateProjectCache(project)
   refreshCodexSessionCache()
   const sessionId = request.params.sessionId
-  const archivedClaudeIndex = deletedTasks.findIndex(item => item.task.agent === 'Claude' && item.task.projectId === project.id && (item.task.remoteSessionId === sessionId || item.task.id === sessionId))
-  if (archivedClaudeIndex >= 0) {
-    const archived = deletedTasks.splice(archivedClaudeIndex, 1)[0]
-    const restored = { ...archived.task, status: archived.task.status === 'running' || archived.task.status === 'waiting_for_approval' ? 'interrupted' as const : archived.task.status, executionStartedAt: undefined, activeTurnId: undefined, pendingApprovals: [] }
-    tasks.push(restored)
-    for (const event of archived.events) {
-      events.push(event)
-      eventSequences.set(event.taskId, Math.max(eventSequences.get(event.taskId) ?? 0, event.sequence))
-    }
-    for (const id of [restored.remoteSessionId, ...(restored.remoteSessionAliases ?? [])]) if (id) hiddenCodexSessionIds.delete(id)
-    persist(project.id)
-    broadcast({ type: 'task_restored', taskId: restored.id })
+  const archivedIndex = deletedTasks.findIndex(item => item.task.projectId === project.id && (item.task.remoteSessionId === sessionId || item.task.id === sessionId))
+  if (archivedIndex >= 0) {
+    const { task } = deletedTasks[archivedIndex]
+    const restored = { ...task, status: 'interrupted' as const, executionStartedAt: undefined, activeTurnId: undefined, pendingApprovals: [] }
+    storeFor(restored).save(restored)
+    deletedTasks.splice(archivedIndex, 1)
+    tasks.unshift(restored)
+    broadcast({ type: 'task_restored', projectId: project.id, taskId: restored.id })
     const { tokenUsage: _tokenUsage, ...publicTask } = restored
     return response.json(publicTask)
   }
@@ -1916,7 +1905,6 @@ app.post('/api/projects/:projectId/deleted-tasks/:sessionId/restore', async (req
     const { tokenUsage: _tokenUsage, ...publicTask } = existing
     return response.json(publicTask)
   }
-  const archivedIndex = deletedTasks.findIndex(item => item.task.projectId === project.id && (item.task.remoteSessionId === sessionId || item.task.id === sessionId))
   let restored: typeof tasks[number] | undefined
   if (existing) {
     restored = existing
@@ -1935,19 +1923,6 @@ app.post('/api/projects/:projectId/deleted-tasks/:sessionId/restore', async (req
     restored.executionStartedAt = undefined
     restored.activeTurnId = undefined
     restored.pendingApprovals = []
-    if (archivedIndex >= 0) deletedTasks.splice(archivedIndex, 1)
-  } else if (archivedIndex >= 0) {
-    const archived = deletedTasks.splice(archivedIndex, 1)[0]
-    restored = {
-      ...archived.task,
-      title: codexTask.title,
-      lastActivityAt: codexTask.lastActivityAt,
-      status: 'interrupted',
-      executionStartedAt: undefined,
-      activeTurnId: undefined,
-      pendingApprovals: [],
-    }
-    tasks.push(restored)
   } else {
     restored = codexTask
     restored.status = 'interrupted'
@@ -1955,20 +1930,24 @@ app.post('/api/projects/:projectId/deleted-tasks/:sessionId/restore', async (req
     restored.pendingApprovals = []
     tasks.push(restored)
   }
-  for (const id of [restored.remoteSessionId, ...(restored.remoteSessionAliases ?? [])]) if (id) hiddenCodexSessionIds.delete(id)
-  persist(project.id)
+  persist(restored)
   broadcast({ type: 'task_restored', taskId: restored.id })
   const { tokenUsage: _tokenUsage, ...publicTask } = restored
   return response.json(publicTask)
 })
 
 app.get('/api/tasks/:taskId/events', (request, response) => {
-  const items = events.filter(event => event.taskId === request.params.taskId).sort((a, b) => a.sequence - b.sequence).slice(-1_000).flatMap(event => {
+  const task = tasks.find(item => item.id === request.params.taskId)
+  if (!task) return response.status(404).json({ error: 'Task not found' })
+  const before = Number(request.query.before ?? Number.MAX_SAFE_INTEGER)
+  if (!Number.isSafeInteger(before) || before < 1) return response.status(400).json({ error: 'Invalid event cursor' })
+  const page = storeFor(task).recent(task.id, before, 1001)
+  const items = page.slice(-1000).flatMap(event => {
     if (typeof event.payload?.text !== 'string') return event
-      const text = event.type === 'user_message' ? stripInjectedPromptContext(event.payload.text) : event.payload.text
+    const text = event.type === 'user_message' ? stripInjectedPromptContext(event.payload.text) : event.payload.text
     return text ? [{ ...event, payload: { ...event.payload, text } }] : []
   })
-  return response.json({ items })
+  return response.json({ items, nextBefore: page.length > 1000 ? page[1].sequence : null })
 })
 
 app.delete('/api/tasks/:taskId', (request, response) => {
@@ -1978,8 +1957,9 @@ app.delete('/api/tasks/:taskId', (request, response) => {
   if (task.status === 'running' || task.status === 'waiting_for_approval' || activeCodexTasks.has(task.id)) {
     return response.status(409).json({ error: 'Interrupt or finish this task before deleting it' })
   }
-  for (const sessionId of [task.remoteSessionId, ...(task.remoteSessionAliases ?? [])]) if (sessionId) hiddenCodexSessionIds.add(sessionId)
-  claudeForTask(task).release(task.id)
+  const deletedAt = new Date().toISOString()
+  storeFor(task).save(task, deletedAt)
+  if (task.agent === 'Claude') for (const client of claudeClients.values()) client.release(task.id)
   activeCodexTasks.delete(task.id)
   for (const [approvalId, pending] of pendingApprovalRequests) if (pending.taskId === task.id) pendingApprovalRequests.delete(approvalId)
   for (const sessionId of [task.remoteSessionId, ...(task.remoteSessionAliases ?? [])]) {
@@ -1987,12 +1967,8 @@ app.delete('/api/tasks/:taskId', (request, response) => {
     for (const key of fileChangePreviews.keys()) if (key.startsWith(`${sessionId}:`)) fileChangePreviews.delete(key)
   }
   const [removedTask] = tasks.splice(taskIndex, 1)
-  const removedEvents: SessionEvent[] = []
-  for (let index = events.length - 1; index >= 0; index--) if (events[index].taskId === task.id) removedEvents.unshift(...events.splice(index, 1))
-  deletedTasks.push({ task: removedTask, events: removedEvents, deletedAt: new Date().toISOString() })
-  eventSequences.delete(task.id)
-  persist(task.projectId)
-  broadcast({ type: 'task_deleted', taskId: task.id })
+  deletedTasks.push({ task: removedTask, deletedAt })
+  broadcast({ type: 'task_deleted', projectId: task.projectId, taskId: task.id })
   return response.status(204).end()
 })
 
@@ -2043,7 +2019,7 @@ app.post('/api/tasks/:taskId/project-instructions/reload', (request, response) =
   }
   if (!task.projectInstructionReloadPending) {
     task.projectInstructionReloadPending = true
-    try { persist(task.projectId) }
+    try { persist(task) }
     catch (error) { task.projectInstructionReloadPending = undefined; throw error }
   }
   return response.status(202).json({ reloadPending: true })
@@ -2117,15 +2093,13 @@ app.patch('/api/tasks/:taskId/model', (request, response) => {
   if (task.agent === 'Claude' && model !== task.model) claudeForTask(task).release(task.id)
   task.model = model
   task.reasoningEffort = reasoningEffort || undefined
-  persist(task.projectId)
+  persist(task)
   return response.json(task)
 })
 
 const claudeUnavailableResponse = (response: express.Response, error: unknown) => error instanceof ClaudeUnavailableError
   ? response.status(409).json({ error: error.message, code: error.code })
   : response.status(503).json({ error: error instanceof Error ? error.message : 'Claude is unavailable' })
-
-const taskAccountKey = (agent: AgentName, accountId?: string) => `${agent}:${accountId ?? (agent === 'Claude' ? 'claude-default' : 'codex-default')}`
 
 app.patch('/api/tasks/:taskId/agent', async (request, response) => {
   const task = tasks.find(item => item.id === request.params.taskId)
@@ -2139,37 +2113,20 @@ app.patch('/api/tasks/:taskId/agent', async (request, response) => {
   const model = typeof request.body?.model === 'string' ? request.body.model.trim() : undefined
   const reasoningEffort = typeof request.body?.reasoningEffort === 'string' ? request.body.reasoningEffort.trim() : undefined
   if (agent === task.agent && nextAccount.id === (accountForTask(task)?.id)) return response.json(task)
+  const startingKey = taskAccountKey(task.agent, task.accountId)
   if (agent === 'Claude') {
     try { await claudeForAccount(nextAccount.id, isLocalModel(model)).ensureReady() } catch (error) { return claudeUnavailableResponse(response, error) }
     if (taskHasActiveTurn(task)) return response.status(409).json({ error: 'Interrupt or finish the current turn before switching agents' })
   }
-  const lastSequence = eventSequences.get(task.id) ?? 0
-  const sessions = { ...(task.agentSessions ?? {}) }
-  // Park the current agent's session so switching back resumes it.
-  const currentAccountId = accountForTask(task)?.id
-  sessions[taskAccountKey(task.agent, currentAccountId)] = { sessionId: task.remoteSessionId, lastSequence, memorySession: task.memorySession, checkpointSession: task.checkpointSession, checkpointAfterCompact: task.checkpointAfterCompact, accountId: currentAccountId }
-  const incomingKey = taskAccountKey(agent, nextAccount.id)
-  const incoming = sessions[incomingKey] ?? sessions[agent]
-  delete sessions[incomingKey]
-  delete sessions[agent]
+  if (!tasks.includes(task) || startingKey !== taskAccountKey(task.agent, task.accountId)) return response.status(409).json({ error: 'Task changed during agent selection' })
   const from = task.agent
-  if (from === 'Claude') claudeForTask(task).release(task.id)
-  task.agent = agent
-  task.accountId = nextAccount.id
-  task.agentSessions = sessions
-  task.remoteSessionId = incoming?.sessionId
-  task.projectInstructionReloadPending = undefined
-  task.memorySession = incoming?.memorySession
-  task.checkpointSession = incoming?.checkpointSession
-  task.checkpointAfterCompact = incoming?.checkpointAfterCompact
-  task.activeTurnId = undefined
-  task.model = model || undefined
-  task.reasoningEffort = reasoningEffort || undefined
-  // The incoming agent only needs what happened since it last worked on the task.
-  task.handoffPending = { from, sinceSequence: incoming?.lastSequence ?? 0 }
+  if (from === 'Claude') {
+    currentClaudeRuns.delete(task.id)
+    claudeForTask(task).release(task.id)
+  }
+  switchSession(task, agent, nextAccount.id, eventSequences.get(task.id) ?? 0, model, reasoningEffort)
   appendEvent({ id: `event-${randomUUID()}`, taskId: task.id, type: 'assistant_message', payload: { text: `Switched from ${from} to ${agent}. ${agent} receives a handoff of what Relay recorded with the next message.`, method: 'relay/agent-switch', logType: 'status', agent }, sequence: 0, createdAt: new Date().toISOString() })
-  persist(task.projectId)
-  broadcast({ type: 'task_agent_changed', taskId: task.id, agent, accountId: task.accountId, model: task.model ?? null, reasoningEffort: task.reasoningEffort ?? null })
+  broadcast({ type: 'task_agent_changed', projectId: task.projectId, taskId: task.id, sessionId: task.remoteSessionId ?? null, agent, accountId: task.accountId, model: task.model ?? null, reasoningEffort: task.reasoningEffort ?? null })
   const { tokenUsage: _tokenUsage, ...publicTask } = task
   return response.json(publicTask)
 })
@@ -2192,9 +2149,11 @@ app.post('/api/projects/:projectId/tasks', async (request, response) => {
   }
 
   const now = new Date().toISOString()
+  if (!stores.has(project.id)) return response.status(409).json({ error: 'Project was removed while starting the task' })
   const task = { id: `task-${randomUUID()}`, projectId: project.id, title, agent, accountId: account.id, ...(model ? { model } : {}), ...(reasoningEffort ? { reasoningEffort } : {}), status: 'running' as const, createdAt: now, lastActivityAt: now, executionStartedAt: now, executionDurationMs: 0 }
   tasks.unshift(task)
-  appendEvent({ id: `event-${randomUUID()}`, taskId: task.id, type: 'user_message', payload: { text: title }, sequence: 0, createdAt: now })
+  try { appendEvent({ id: `event-${randomUUID()}`, taskId: task.id, type: 'user_message', payload: { text: title }, sequence: 0, createdAt: now }) }
+  catch (error) { tasks.shift(); throw error }
   startAgentTask(task, prepareAgentPrompt(task, project.path, title), project.path)
   return response.status(201).json(task)
 })
@@ -2208,9 +2167,13 @@ app.post('/api/tasks/:taskId/messages', async (request, response) => {
   if (!message) return response.status(400).json({ error: 'Message is required' })
   const modelError = localModelSelectionError(providerSettings, task.agent, model || task.model)
   if (modelError) return response.status(400).json({ error: modelError })
+  const selectedKey = taskAccountKey(task.agent, task.accountId)
   if (task.agent === 'Claude' && !claudeForTask(task).isActive(task.id)) {
     try { await claudeForTask({ ...task, model: model || task.model }).ensureReady() } catch (error) { return claudeUnavailableResponse(response, error) }
   }
+  if (!tasks.includes(task) || selectedKey !== taskAccountKey(task.agent, task.accountId)) return response.status(409).json({ error: 'Task changed while preparing the message' })
+  if (task.status === 'waiting_for_approval') return response.status(409).json({ error: 'Resolve pending approvals first' })
+  if (task.agent === 'Codex' && activeCodexTasks.has(task.id) && !task.activeTurnId) return response.status(409).json({ error: 'Codex is starting a turn. Please retry shortly.' })
   if (projectInstructionReloads.has(task.id) || (task.projectInstructionReloadPending && taskHasActiveTurn(task))) {
     return response.status(409).json({ error: 'Wait for the agent to be ready before reloading project instructions' })
   }
@@ -2219,14 +2182,12 @@ app.post('/api/tasks/:taskId/messages', async (request, response) => {
   if (model && model !== task.model && task.agent === 'Claude') claudeForTask(task).release(task.id)
   if (model) task.model = model
   if (reasoningEffort) task.reasoningEffort = reasoningEffort
-  appendEvent(event)
+  const starting = task.status !== 'running'
   task.lastActivityAt = event.createdAt
-  if (task.status !== 'running') resumeTaskTimer(task, new Date(event.createdAt))
-  if (task.status !== 'running') {
-    task.status = 'running'
-    persist(task.projectId)
-    broadcastTaskStatus(task)
-  }
+  if (starting) resumeTaskTimer(task, new Date(event.createdAt))
+  task.status = 'running'
+  appendEvent(event)
+  if (starting) broadcastTaskStatus(task)
   if (task.projectInstructionReloadPending) {
     const projectPath = projectPathOf(task) ?? process.cwd()
     const reloadToken = Symbol(task.id)
@@ -2284,7 +2245,7 @@ app.post('/api/tasks/:taskId/compact', async (request, response) => {
   resumeTaskTimer(task, now)
   task.status = 'running'
   task.lastActivityAt = now.toISOString()
-  persist(task.projectId)
+  persist(task)
   broadcastTaskStatus(task)
   if (task.agent === 'Claude') startClaudeTurn(task, '/compact', projectPath, { primer: false })
   else {
@@ -2334,19 +2295,23 @@ app.post('/api/tasks/:taskId/interrupt', (request, response) => {
   }
   task.pendingApprovals = []
   projectInstructionReloads.delete(task.id)
+  if (taskClaude) currentClaudeRuns.delete(task.id)
   if (taskClaude && !claudeTurn) {
-    currentClaudeRuns.delete(task.id)
     taskClaude.release(task.id)
   }
   pauseTaskTimer(task)
   finishCheckpointContinuation(task, false)
-  if (claudeTurn) void taskClaude!.interrupt(task.id).catch(error => failTask(task, error))
-  else if (task.remoteSessionId && task.activeTurnId) void codexForTask(task).interruptTurn(task.remoteSessionId, task.activeTurnId).catch(error => failTask(task, error))
+  const interruptedSession = task.remoteSessionId
+  const onInterruptError = (error: unknown) => {
+    if (task.status === 'interrupted' && task.remoteSessionId === interruptedSession && tasks.includes(task)) failTask(task, error)
+  }
+  if (claudeTurn) void taskClaude!.interrupt(task.id).catch(onInterruptError)
+  else if (task.remoteSessionId && task.activeTurnId) void codexForTask(task).interruptTurn(task.remoteSessionId, task.activeTurnId).catch(onInterruptError)
   task.status = 'interrupted'
   task.activeTurnId = undefined
   task.lastActivityAt = new Date().toISOString()
   activeCodexTasks.delete(task.id)
-  persist(task.projectId)
+  persist(task)
   broadcastTaskStatus(task)
   return response.status(202).json({ accepted: true })
 })
@@ -2383,7 +2348,6 @@ const shutdown = () => {
   if (shuttingDown) return
   shuttingDown = true
   projectTerminal.stop()
-  flushEventPersists()
   const now = new Date()
   for (const task of tasks) {
     if (task.status !== 'running' && task.status !== 'waiting_for_approval') continue
@@ -2393,13 +2357,13 @@ const shutdown = () => {
     task.pendingApprovals = []
     task.lastActivityAt = now.toISOString()
     activeCodexTasks.delete(task.id)
-    persist(task.projectId)
+    persist(task)
     broadcastTaskStatus(task)
   }
   for (const client of codexClients.values()) client.stop()
   for (const client of claudeClients.values()) client.stopAll()
   memoryWatcher.stopAll()
-  server.close(() => process.exit(0))
+  server.close(() => { for (const store of stores.values()) store.close(); process.exit(0) })
 }
 process.once('SIGINT', shutdown)
 process.once('SIGTERM', shutdown)

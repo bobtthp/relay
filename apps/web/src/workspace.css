@@ -26,7 +26,11 @@ button:disabled { cursor: not-allowed; }
 .brand-version { align-self: center; margin-left: 4px; padding: 0; }
 .brand .sidebar-toggle { margin-left: auto; }
 .topbar-center { margin: 0 auto 0 0; min-width: 0; color: #abb4c7; font-size: 12px; }
-.topbar-center span:last-child, .project strong, .project small, .task-link span,
+.topbar-machine, .topbar-project { display: flex; align-items: center; min-width: 0; gap: 7px; }
+.topbar-machine { max-width: min(20vw, 240px); }
+.topbar-project { flex-shrink: 1; color: var(--text); font-size: 14px; font-weight: 600; }
+.topbar-project svg { color: #b7a4ff; }
+.topbar-center span, .project strong, .project small, .task-link span,
 .task-picker-trigger span, .project-info .path, .project-name h1, .branch-name {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
@@ -70,6 +74,7 @@ button:disabled { cursor: not-allowed; }
 }
 @media (max-width: 900px) {
   .brand { width: 186px; }
+  .topbar-machine { display: none; }
   .quota-window small, .quota-window-remaining { display: none; }
 }
 
@@ -232,7 +237,8 @@ button:disabled { cursor: not-allowed; }
   .brand { width: auto; gap: 4px; font-size: 18px; }
   .brand-version { display: none; }
   .brand .sidebar-toggle { order: -1; margin: 0; width: 34px; height: 38px; }
-  .topbar-center { justify-content: flex-start; font-size: 11px; }
+  .topbar-center { justify-content: flex-start; max-width: none; }
+  .topbar-project { font-size: 13px; gap: 5px; }
   .project-main-content { padding: 0 8px calc(8px + env(safe-area-inset-bottom)); }
   .project-content-header { padding: 12px 4px; gap: 6px; }
   .project-name { gap: 5px; }
@@ -278,3 +284,4 @@ button:disabled { cursor: not-allowed; }
 .auth-hint code { display: block; padding: 9px 10px; background: #0e121c; color: #cabeff; font: 12px var(--font-code); border-radius: 7px; margin-top: 8px; overflow-wrap: anywhere; }
 .auth-card .auth-warning { display: flex; align-items: flex-start; gap: 8px; color: #b4bed3; }
 .auth-warning svg { flex: none; color: var(--green); margin-top: 2px; }
+.task-link .failed { color: #ffa39e; }
