@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { codexContext } from './task-context.js'
 import type { Task, TokenUsage } from '../../protocol/src/types.js'
 
 type SessionIndexEntry = { id: string; thread_name?: string; updated_at?: string }
@@ -299,22 +300,29 @@ export function readCodexSessionHistoryPage(sessionId: string, before?: number, 
 }
 
 export function readCodexSessionTokenUsage(sessionId: string, codexHome = defaultCodexHome): TokenUsage | undefined {
+  return readCodexSessionUsage(sessionId, codexHome)?.tokenUsage
+}
+
+export function readCodexSessionUsage(sessionId: string, codexHome = defaultCodexHome) {
   const now = Date.now()
   let sessionCache = sessionCaches.get(codexHome)
   if (!sessionCache || now - sessionCache.loadedAt > 60_000) { sessionCache = { loadedAt: now, data: readSessionData(codexHome) }; sessionCaches.set(codexHome, sessionCache) }
   const session = sessionCache.data.get(sessionId)
   if (!session) return undefined
-  const tail = readFileSlice(session.file, true, 64 * 1024).split('\n').slice(1).reverse()
+  const tail = readFileSlice(session.file, true, 64 * 1024).split('\n').reverse()
   for (const line of tail) {
     try {
       const row = JSON.parse(line) as { type?: string; payload?: { info?: { total_token_usage?: Record<string, number> } } }
       const source = row.payload?.info?.total_token_usage
-      if (row.type === 'event_msg' && source?.total_tokens) return {
+      if (row.type !== 'event_msg') continue
+      const context = codexContext(row.payload?.info)
+      if (!context && !source?.total_tokens) continue
+      return { context, tokenUsage: source?.total_tokens ? {
         inputTokens: source.input_tokens ?? 0,
         cachedInputTokens: source.cached_input_tokens ?? 0,
         outputTokens: source.output_tokens ?? 0,
         totalTokens: source.total_tokens,
-      }
+      } : undefined }
     } catch { /* Ignore malformed or partial rollout rows. */ }
   }
   return undefined

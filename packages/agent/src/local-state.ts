@@ -3,7 +3,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import type { Machine, Project, SessionEvent, Task } from '../../protocol/src/types.js'
+import type { Machine, Project, Task } from '../../protocol/src/types.js'
 import { savedProjectPaths } from './local-project.js'
 
 const execFileAsync = promisify(execFile)
@@ -56,4 +56,3 @@ export function refreshProjects(selectedPath: string) {
 }
 
 export const tasks: Task[] = []
-export const events: SessionEvent[] = []

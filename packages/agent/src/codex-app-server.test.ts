@@ -81,3 +81,23 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     fs.rmSync(directory, { recursive: true, force: true })
   }
 })
+
+test('API allows 15 minutes but still stops immediately on cancellation or timeout', async t => {
+  const { CodexAppServer } = await import('./codex-app-server.js')
+  const client = new CodexAppServer()
+  // Keep startup pending without spawning Codex or making a model request.
+  Object.assign(client, { ensureStarted: () => new Promise<void>(() => {}) })
+  const deadline = new AbortController()
+  const timer = t.mock.method(AbortSignal, 'timeout', () => deadline.signal)
+  const caller = new AbortController()
+  const run = (stage: 'storyboard' | 'inspect', signal: AbortSignal) =>
+    client.runApiTurn('.', stage, '', [], {}, undefined, signal)
+
+  const storyboard = run('storyboard', caller.signal)
+  caller.abort()
+  await assert.rejects(storyboard, { name: 'AbortError' })
+  const inspection = run('inspect', new AbortController().signal)
+  deadline.abort(new DOMException('Timed out', 'TimeoutError'))
+  await assert.rejects(inspection, { name: 'TimeoutError' })
+  assert.deepEqual(timer.mock.calls.map(call => call.arguments[0]), [900_000, 900_000])
+})

@@ -1,17 +1,19 @@
-import type { AgentName, AgentService, Task } from './agentService'
+import { byRecentMessage, messageTime, type AgentName, type AgentService, type Task, type TaskContextStatus } from './agentService'
 export type { AgentName }
 import type { PendingApproval, ProjectInstructionContent, ProjectInstructionStatus } from '../../../../packages/protocol/src/types.js'
-import { isFinalAssistantMessage, isStreamingDelta, type TokenUsage } from './chatTranscript.js'
+import { isFinalAssistantMessage, isStreamingDelta, type TranscriptMessage } from './chatTranscript.js'
 import { authenticatedFetch } from './auth'
 
-type ApiTask = {
+type ApiTask = TaskContextStatus & {
   id: string
   remoteSessionId?: string
   title: string
   agent: AgentName
   accountId?: string
   status: 'running' | 'completed' | 'failed' | 'interrupted' | 'waiting_for_approval'
+  lastMessageAt?: string
   lastActivityAt: string
+  createdAt?: string
   model?: string
   reasoningEffort?: string
   tokenUsage?: { inputTokens: number; cachedInputTokens: number; outputTokens: number; totalTokens: number }
@@ -20,8 +22,6 @@ type ApiTask = {
   pendingApprovals?: PendingApproval[]
   handoffTokens?: number
 }
-
-const projectId = () => sessionStorage.getItem('relay-active-project-id') ?? ''
 
 /** An API error that keeps the backend's machine-readable `code` (e.g. claude_not_installed). */
 export class AgentRequestError extends Error {
@@ -41,12 +41,15 @@ const toTask = (task: ApiTask): Task => ({
   title: task.title,
   agent: task.agent,
   accountId: task.accountId,
-  time: task.status === 'running' ? 'Running now' : 'Recently',
+  lastMessageAt: messageTime(task.lastMessageAt) ?? messageTime(task.lastActivityAt) ?? messageTime(task.createdAt),
   state: task.status,
   color: task.agent === 'Codex' ? 'violet' : 'orange',
   model: task.model,
   reasoningEffort: task.reasoningEffort,
   tokenUsage: task.tokenUsage,
+  context: task.context,
+  autoCompact: task.autoCompact !== false,
+  compacting: task.compacting,
   executionStartedAt: task.executionStartedAt,
   executionDurationMs: task.executionDurationMs,
   pendingApprovals: task.pendingApprovals,
@@ -54,11 +57,11 @@ const toTask = (task: ApiTask): Task => ({
 })
 
 export const apiAgentService: AgentService = {
-  async listTasks() {
-    const response = await authenticatedFetch(`/api/projects/${encodeURIComponent(projectId())}/tasks`)
-    if (!response.ok) throw new Error('Unable to load tasks')
+  async listTasks(projectId) {
+    const response = await authenticatedFetch(`/api/projects/${encodeURIComponent(projectId)}/tasks`)
+    if (!response.ok) throw await requestError(response, 'Unable to load tasks')
     const body = await response.json() as { items: ApiTask[] }
-    return body.items.map(toTask)
+    return body.items.map(toTask).sort(byRecentMessage)
   },
   async listDeletedTasks(projectId) {
     const response = await authenticatedFetch(`/api/projects/${encodeURIComponent(projectId)}/deleted-tasks`)
@@ -74,8 +77,8 @@ export const apiAgentService: AgentService = {
     }
     return toTask(await response.json() as ApiTask)
   },
-  async createTask(agent, title, model, reasoningEffort, accountId) {
-    const response = await authenticatedFetch(`/api/projects/${encodeURIComponent(projectId())}/tasks`, {
+  async createTask(projectId, agent, title, model, reasoningEffort, accountId) {
+    const response = await authenticatedFetch(`/api/projects/${encodeURIComponent(projectId)}/tasks`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ agent, title, model, reasoningEffort, accountId }),
@@ -106,15 +109,16 @@ export const apiAgentService: AgentService = {
     if (!response.ok) throw await requestError(response, 'Unable to switch agent')
     return toTask(await response.json() as ApiTask)
   },
-  async sendMessage(task, message, model, reasoningEffort) {
+  async sendMessage(task, message, model, reasoningEffort, clientMessageId) {
     if (!task.id) throw new Error('Task id is missing')
     const response = await authenticatedFetch(`/api/tasks/${task.id}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, model, reasoningEffort }),
+      body: JSON.stringify({ message, model, reasoningEffort, clientMessageId }),
     })
     if (!response.ok) throw await requestError(response, 'Unable to send message')
-    return { ok: true, message: `${task.agent} received: ${message}` }
+    const { event } = await response.json() as { event: { id: string; sequence: number; createdAt: string; payload: { text: string } } }
+    return { id: event.id, sequence: event.sequence, taskId: task.id, role: 'user', text: event.payload.text, createdAt: event.createdAt, clientMessageId }
   },
   async interruptTask(task) {
     if (!task.id) throw new Error('Task id is missing')
@@ -197,10 +201,14 @@ export async function getSkill(skillName: string): Promise<Skill> {
 }
 
 export async function listTaskEvents(taskId: string) {
-  const response = await authenticatedFetch(`/api/tasks/${taskId}/events`)
+  return (await listTaskEventPage(taskId)).items
+}
+
+export async function listTaskEventPage(taskId: string, before?: number) {
+  const response = await authenticatedFetch(`/api/tasks/${taskId}/events${before == null ? '' : '?before=' + before}`)
   if (!response.ok) throw new Error('Unable to load task events')
-  const body = await response.json() as { items: Array<{ id: string; taskId: string; type?: string; createdAt: string; payload?: { text?: string; raw?: unknown; method?: string; itemId?: string; logType?: 'command' | 'test' | 'warning' | 'error' | 'status' | 'change' | 'tool'; progressState?: 'running' | 'completed'; error?: boolean; stderr?: boolean; agent?: AgentName; tokenUsage?: TokenUsage } }> }
-  return body.items.reduce<Array<{ id: string; taskId: string; text: string; method?: string; itemId?: string; createdAt: string; role: 'user' | 'assistant' | 'progress'; eventType?: string; logType?: 'command' | 'test' | 'warning' | 'error' | 'status' | 'change' | 'tool'; progressState?: 'running' | 'completed'; agent?: AgentName; tokenUsage?: TokenUsage }>>((result, event) => {
+  const body = await response.json() as { nextBefore?: number | null; items: Array<{ id: string; sequence?: number; taskId: string; type?: string; createdAt: string; payload?: { text?: string; clientMessageId?: string; raw?: unknown; method?: string; itemId?: string; logType?: 'command' | 'test' | 'warning' | 'error' | 'status' | 'change' | 'tool'; progressState?: 'running' | 'completed'; error?: boolean; stderr?: boolean; agent?: AgentName; tokenUsage?: TranscriptMessage['tokenUsage'] } }> }
+  const items = body.items.reduce<TranscriptMessage[]>((result, event) => {
     const text = event.payload?.text ?? (event.payload?.raw ? JSON.stringify(event.payload.raw) : '')
     const method = event.payload?.method
     if (!text) return result
@@ -215,9 +223,10 @@ export async function listTaskEvents(taskId: string) {
     if (deltaMessage) {
       deltaMessage.text += text
       deltaMessage.createdAt = event.createdAt
-    } else result.push({ id: event.id, taskId: event.taskId, text, method, itemId: event.payload?.itemId, createdAt: event.createdAt, role, eventType: event.type, logType, progressState: event.payload?.progressState, agent: event.payload?.agent, ...(event.payload?.tokenUsage ? { tokenUsage: event.payload.tokenUsage } : {}) })
+    } else result.push({ id: event.id, sequence: event.sequence, taskId: event.taskId, text, clientMessageId: event.payload?.clientMessageId, method, itemId: event.payload?.itemId, createdAt: event.createdAt, role, eventType: event.type, logType, progressState: event.payload?.progressState, agent: event.payload?.agent, tokenUsage: event.payload?.tokenUsage })
     return result
   }, [])
+  return { items, nextBefore: body.nextBefore ?? null }
 }
 
 export async function listTaskHistory(taskId: string, before?: string) {
@@ -247,9 +256,17 @@ export async function requestTaskProjectInstructionReload(taskId: string): Promi
   if (!response.ok) throw await requestError(response, 'Unable to reload project instructions')
 }
 
-export async function getTaskTokenUsage(taskId: string) {
+export async function getTaskUsage(taskId: string) {
   const response = await authenticatedFetch(`/api/tasks/${taskId}/usage`)
   if (!response.ok) return undefined
-  const body = await response.json() as { tokenUsage?: Task['tokenUsage'] | null }
-  return body.tokenUsage ?? undefined
+  const { tokenUsage, ...status } = await response.json() as TaskContextStatus & { tokenUsage?: Task['tokenUsage'] | null }
+  return { ...status, tokenUsage: tokenUsage ?? undefined }
+}
+
+export async function setTaskAutoCompact(taskId: string, autoCompact: boolean) {
+  const response = await authenticatedFetch(`/api/tasks/${encodeURIComponent(taskId)}/context`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ autoCompact }),
+  })
+  if (!response.ok) throw await requestError(response, 'Unable to update automatic compaction')
+  return await response.json() as TaskContextStatus
 }

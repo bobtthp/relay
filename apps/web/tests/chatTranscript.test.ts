@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { listTaskEvents } from '../src/services/apiAgentService.js'
-import { isFinalAssistantMessage, mergeEventSnapshots, mergeSessionTimeline } from '../src/services/chatTranscript.js'
+import { insertUserEvent, isFinalAssistantMessage, mergeEventSnapshots, mergeSessionTimeline } from '../src/services/chatTranscript.js'
 
 test('treats local-model commentary as a conversation message without reclassifying OpenAI reasoning', () => {
   assert.equal(isFinalAssistantMessage('relay/localModel/messageDelta'), true)
@@ -92,6 +92,16 @@ test('turns from before an agent switch stay in the timeline', () => {
   // The new agent's session only knows the turns after the switch.
   const claudeHistory = [{ role: 'user' as const, text: 'Append step2' }, { role: 'assistant' as const, text: 'Appended step2.' }]
   assert.deepEqual(mergeSessionTimeline(claudeHistory, events).map(message => message.id), ['e1', 'e2', 'e3', 'e4'])
+})
+
+test('a late user receipt keeps server order and duplicate deliveries collapse by ID only', () => {
+  const first = { taskId: 't', id: 'first', role: 'user' as const, sequence: 100, text: 'Continue' }
+  const second = { ...first, id: 'second', sequence: 101 }
+  const reply = { ...second, id: 'reply', sequence: 102, role: 'assistant' as const, text: 'Working' }
+  const events = insertUserEvent([second, reply], first)
+  assert.deepEqual(insertUserEvent(events, second), [first, second, reply])
+  assert.deepEqual(mergeSessionTimeline([{ role: 'user', text: 'Older' }], events).slice(-3), events)
+  assert.deepEqual(mergeEventSnapshots([second, reply], events, 101), [second, reply])
 })
 
 test('shows each turn\'s token usage on the last reply of that turn', async () => {

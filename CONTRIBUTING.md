@@ -1,6 +1,6 @@
 # Contributing
 
-Use Node.js 22 or newer.
+Use Node.js 22.13 or newer.
 
 1. Run `npm ci` from the repository root.
 2. In one terminal, run `npm run dev:backend`; in another, run `npm run dev`.

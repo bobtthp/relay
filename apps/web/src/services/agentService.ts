@@ -1,12 +1,18 @@
 export type AgentName = 'Codex' | 'Claude'
 
-export type Task = {
+export type TaskContextStatus = {
+  context?: import('../../../../packages/protocol/src/types.js').ContextUsage & { threshold?: number; thresholdPercent?: number }
+  autoCompact?: boolean
+  compacting?: boolean
+}
+
+export type Task = TaskContextStatus & {
   id?: string
   remoteSessionId?: string
   title: string
   agent: AgentName
   accountId?: string
-  time: string
+  lastMessageAt?: number
   state: 'running' | 'completed' | 'failed' | 'interrupted' | 'waiting_for_approval'
   color: 'violet' | 'orange'
   model?: string
@@ -20,15 +26,25 @@ export type Task = {
 }
 
 export type AgentService = {
-  listTasks(): Promise<Task[]>
+  listTasks(projectId: string): Promise<Task[]>
   listDeletedTasks(projectId: string): Promise<Array<{ id: string; title: string; lastActivityAt: string; deletedAt: string }>>
   restoreDeletedTask(projectId: string, sessionId: string): Promise<Task>
-  createTask(agent: AgentName, title: string, model?: string, reasoningEffort?: string, accountId?: string): Promise<Task>
+  createTask(projectId: string, agent: AgentName, title: string, model?: string, reasoningEffort?: string, accountId?: string): Promise<Task>
   updateTaskModel(task: Task, model: string, reasoningEffort: string): Promise<Task>
   switchAgent(task: Task, agent: AgentName, model?: string, reasoningEffort?: string, accountId?: string): Promise<Task>
-  sendMessage(task: Task, message: string, model?: string, reasoningEffort?: string): Promise<{ ok: true; message: string }>
+  sendMessage(task: Task, message: string, model?: string, reasoningEffort?: string, clientMessageId?: string): Promise<import('./chatTranscript').TranscriptMessage>
   interruptTask(task: Task): Promise<void>
   compactTask(task: Task): Promise<void>
   deleteTask(task: Task): Promise<void>
   respondToApproval(task: Task, approvalId: string, response: Record<string, unknown>): Promise<void>
+}
+
+export function messageTime(value?: string) {
+  const time = Date.parse(value ?? '')
+  return Number.isFinite(time) ? time : undefined
+}
+
+export function byRecentMessage(a: Task, b: Task) {
+  if (a.lastMessageAt === b.lastMessageAt) return 0
+  return (b.lastMessageAt ?? -Infinity) - (a.lastMessageAt ?? -Infinity)
 }

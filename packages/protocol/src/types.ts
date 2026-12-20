@@ -73,7 +73,16 @@ export type ProjectInstructionStatus = {
   reloadPending?: boolean
 }
 
+export type ContextUsage = {
+  usedTokens?: number
+  windowTokens?: number
+  estimated?: boolean
+}
+
 export type Task = {
+  /** Relay compaction is enabled for new and legacy tasks unless explicitly disabled. */
+  autoCompact?: boolean
+  context?: ContextUsage
   id: string
   projectId: string
   title: string
@@ -83,6 +92,8 @@ export type Task = {
   status: TaskStatus
   createdAt: string
   lastActivityAt: string
+  /** Last user message or assistant reply, excluding tools and housekeeping. */
+  lastMessageAt?: string
   remoteSessionId?: string
   remoteSessionAliases?: string[]
   /** Files on disk when Relay started each native session. */
@@ -96,6 +107,7 @@ export type Task = {
   memoryTokens?: { injected: number; tools: number }
   /** Memory directory the agent's session already knows about (set at session start or by a one-time primer). */
   memorySession?: string
+  memoryRevision?: string
   /** Whether the current agent session already received the checkpoint rule. */
   checkpointSession?: boolean
   /** The latest compaction boundary whose working notes still need to be carried forward. */
@@ -104,7 +116,22 @@ export type Task = {
    * Sessions of the agents this task is not currently using, so switching back
    * resumes them. `lastSequence` is the last event that agent saw.
    */
-  agentSessions?: Record<string, { sessionId?: string; lastSequence: number; memorySession?: string; checkpointSession?: boolean; checkpointAfterCompact?: string; accountId?: string }>
+  agentSessions?: Record<string, {
+    sessionId?: string
+    lastSequence: number
+    accountId?: string
+    aliases?: string[]
+    model?: string
+    modelProvider?: string
+    reasoningEffort?: string
+    memorySession?: string
+    context?: ContextUsage
+    memoryRevision?: string
+    checkpointSession?: boolean
+    checkpointAfterCompact?: string
+    historySource?: Task['projectInstructionHistorySource']
+    reloadPending?: boolean
+  }>
   /** Set by an agent switch; the next turn receives a handoff built from events after `sinceSequence`. */
   handoffPending?: { from: AgentName; sinceSequence: number }
   /** Estimated tokens spent on agent handoffs and checkpoint rules. */

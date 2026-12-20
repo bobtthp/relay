@@ -5,7 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { query, getSessionMessages, type PermissionResult, type Query, type SDKMessage, type SDKUserMessage, type EffortLevel } from '@anthropic-ai/claude-agent-sdk'
-import type { TokenUsage } from '../../protocol/src/types.js'
+import { claudeContext } from './task-context.js'
+import type { ContextUsage, TokenUsage } from '../../protocol/src/types.js'
 
 const execFileAsync = promisify(execFile)
 /** Oldest Claude Code the SDK's control protocol is known to work with: the build it was released with. */
@@ -110,6 +111,7 @@ export type ClaudeTurnCallbacks = {
   onTextDelta: (itemId: string, text: string) => void
   onToolStarted: (toolUseId: string, toolName: string, input: Record<string, unknown>) => void
   onToolFinished: (toolUseId: string, output: string, isError: boolean) => void
+  onContext?: (usage: ContextUsage) => void
   onUsage: (usage: TokenUsage) => void
   /** Called once per turn, after the last queued prompt finished or the turn stopped. */
   onFinished: (status: 'completed' | 'interrupted' | 'failed', error?: string) => void
@@ -196,6 +198,22 @@ type ActiveRun = {
   turnEnded: Promise<void>
   endTurnSignal: () => void
   idleTimer?: NodeJS.Timeout
+}
+
+// summary uses the SDK's last response and local estimates. Never request
+// per-category token counts, and do not block a turn on an older CLI.
+export async function claudeContextSummary(query: { getContextUsage: (opts: { detail: 'summary' }) => Promise<{ totalTokens: number; rawMaxTokens: number }> }): Promise<ContextUsage | undefined> {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    const report = await Promise.race([
+      query.getContextUsage({ detail: 'summary' }),
+      new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 750) }),
+    ])
+    if (report && report.rawMaxTokens > 0 && report.totalTokens >= 0) {
+      return { usedTokens: report.totalTokens, windowTokens: report.rawMaxTokens, estimated: true }
+    }
+  } catch { /* Fall back to the last main-loop assistant message. */ }
+  finally { clearTimeout(timer) }
 }
 
 export class ClaudeRunner {
@@ -448,8 +466,17 @@ export class ClaudeRunner {
     return { text, usage }
   }
 
-  async readHistory(sessionId: string, cwd: string) {
+  async readHistory(sessionId: string, cwd: string, onContext?: (usage: ContextUsage) => void) {
     const messages = await getSessionMessages(sessionId, { dir: cwd })
+    if (onContext) {
+      for (let index = messages.length - 1; index >= 0; index--) {
+        const entry = messages[index]
+        if (entry.type !== 'assistant' || entry.parent_tool_use_id) continue
+        const usage = (entry.message as { usage?: Parameters<typeof claudeContext>[0] })?.usage
+        const context = usage && claudeContext(usage)
+        if (context) { onContext(context); break }
+      }
+    }
     return messages.flatMap(entry => {
       if (entry.parent_tool_use_id || (entry.type !== 'user' && entry.type !== 'assistant')) return []
       const message = entry.message as { content?: unknown } | undefined
@@ -470,6 +497,8 @@ export class ClaudeRunner {
   private async consume(taskId: string, run: ActiveRun) {
     let messageId = ''
     let sessionReported = false
+    let lastContext: ContextUsage | undefined
+    let lastModel = ''
     for await (const message of run.query as AsyncIterable<SDKMessage>) {
       // A released process may keep running background commands; nothing it says reaches the task.
       const current = this.runs.get(taskId) === run
@@ -503,10 +532,20 @@ export class ClaudeRunner {
         if (event.type === 'message_start') messageId = event.message.id
         if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') callbacks.onTextDelta(`${messageId}:${event.index}`, event.delta.text)
       } else if (message.type === 'assistant') {
+        const report = message.context_usage
+        const context = report
+          ? { usedTokens: report.total_tokens, windowTokens: report.raw_max_tokens, estimated: true }
+          : claudeContext(message.message.usage)
+        if (context) {
+          lastContext = context
+          lastModel = message.message.model
+          callbacks.onContext?.(context)
+        }
         for (const block of message.message.content) {
           if (block.type === 'tool_use') callbacks.onToolStarted(block.id, block.name, (block.input ?? {}) as Record<string, unknown>)
         }
       } else if (message.type === 'system' && message.subtype === 'compact_boundary') {
+        lastContext = undefined
         callbacks.onCompacted?.(message.compact_metadata.pre_tokens, message.compact_metadata.post_tokens)
       } else if (message.type === 'user') {
         const content = message.message.content
@@ -515,6 +554,17 @@ export class ClaudeRunner {
         }
       } else if (message.type === 'result') {
         const usage = message.usage
+        // modelUsage is cumulative. Use it only to resolve the main model's capacity.
+        const models = message.modelUsage ?? {}
+        const model = models[lastModel] ?? (Object.keys(models).length === 1 ? Object.values(models)[0] : undefined)
+        const summary = callbacks.onContext && !run.interrupted && message.subtype === 'success' && !message.is_error && !run.prompts.pending
+          ? await claudeContextSummary(run.query) : undefined
+        if (this.runs.get(taskId) !== run || callbacks !== run.callbacks) continue
+        if (summary) callbacks.onContext?.(summary)
+        else if (lastContext && model?.contextWindow && !lastContext.windowTokens) {
+          callbacks.onContext?.({ ...lastContext, windowTokens: model.contextWindow })
+        }
+        lastContext = undefined
         callbacks.onUsage({
           inputTokens: (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0),
           cachedInputTokens: usage.cache_read_input_tokens ?? 0,

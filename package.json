@@ -1,11 +1,11 @@
 {
   "name": "relay",
   "private": true,
-  "version": "0.2.5",
+  "version": "0.3.1",
   "type": "module",
   "license": "MIT",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13.0"
   },
   "workspaces": [
     "apps/web",

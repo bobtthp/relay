@@ -40,7 +40,7 @@ const secureProjectImageDirectory = (projectId: string) => {
   return directory
 }
 
-const detectImage = (data: Buffer): SupportedImage | undefined => {
+export const detectImage = (data: Buffer): SupportedImage | undefined => {
   if (data.length >= 8 && data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return { extension: 'png', mimeType: imageTypes.png }
   if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return { extension: 'jpg', mimeType: imageTypes.jpg }
   if (data.length >= 6 && (data.subarray(0, 6).toString('ascii') === 'GIF87a' || data.subarray(0, 6).toString('ascii') === 'GIF89a')) return { extension: 'gif', mimeType: imageTypes.gif }

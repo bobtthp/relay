@@ -43,7 +43,7 @@ session.
 
 ## Run locally
 
-Relay's local Agent currently targets macOS. Install Node.js 22 or newer and at
+Relay's local Agent currently targets macOS. Install Node.js 22.13 or newer and at
 least one agent CLI, signed in from a local terminal:
 
 - **Codex CLI**: sign in with `codex login`.
@@ -190,6 +190,13 @@ recent conversation, changed files, commands and failures, and the current
 Claude compacts context, Relay carries that note into the next new user turn.
 The task header shows estimated tokens for these additions.
 
+Relay tracks native sessions, models, checkpoint state and event cursors per
+agent and account. A handoff prioritizes the first and latest unseen requests,
+checkpoint and errors within about 1,600 tokens. It stays pending until the
+receiver completes a turn, so a retry may repeat some information. When Codex
+requires a fresh thread, the replayed conversation text has a separate budget
+of about 12,000 tokens. These limits leave the current message intact.
+
 In the task view, open **Project instructions** to see which files Relay could
 confirm the session loaded. Relay matches Codex's startup record to a rules file
 at the repository root and records project-local paths reported by Claude.
@@ -200,6 +207,58 @@ Use **Refresh files** to reread the files on disk. On an idle task, choose
 **Reload Agent rules** to continue in a fresh agent session on the next message
 while keeping the task's conversation in Relay.
 
+## Execution logs
+
+Open **Logs** on a task and switch between **Output** and **Entries**. Output is the
+initial view. The browser remembers your choice. Output shows commands and exit codes,
+preserves whitespace, and highlights common ANSI colors and file changes. Toggle line
+wrapping or copy the displayed filtered output. Entries can be expanded and copied individually.
+
+Both views support search, type filters and live updates. Scroll up to pause following,
+then select **Latest** to resume. The most recent 100 matches appear first.
+Choose **Show earlier logs** to see more.
+
+## HTML and image previews
+
+Click a project file link or inline code path such as `reports/index.html` or `assets/hero.png`
+in an agent reply to preview and download it. Click a project image in a reply or Markdown
+document to switch between fit and actual size. Supported formats depend on browser decoding
+and include PNG, APNG, JPEG, GIF, WebP, AVIF, SVG, BMP and ICO.
+
+HTML and HTM files have a source view and a static sandboxed preview. The preview disables
+scripts and external requests. Relative project stylesheets, images and CSS background images
+are supported, up to 40 local resource references and 16 MiB in total per preview.
+Pages that depend on JavaScript or remote resources may be incomplete.
+
+## Task API
+
+Set a dedicated `RELAY_API_TOKEN` to enable [the asynchronous task API](docs/task-api.md)
+at `/api/v1`. Clients can submit structured requests with an output schema,
+attach PNGs, poll results, check usage and cancel work. The API is disabled by default.
+
+## Image generation API
+
+Send an authenticated JSON request to `POST /api/images/generations` with
+`{"prompt":"Watercolor harbor at dawn"}`. Relay uses a signed-in Codex account
+and returns one image in `data[0].b64_json` with `data[0].mime_type`. Optionally
+pass `accountId`, `model`, or `projectId`. With a project ID, Relay also saves
+a temporary project image and returns `image.previewUrl`. Allow up to five minutes.
+For asynchronous jobs and idempotent retries, see the
+[asynchronous image API](docs/image-api.md).
+
+## Task context and automatic compaction
+
+The task header shows the latest context usage, window size and percentage for
+the active agent session. Approximate counts have an ≈ prefix. Missing readings
+appear as “Awaiting usage” or a dash. Session spending is tracked separately.
+
+Relay enables auto-compaction on new and existing tasks by default. After a
+successful turn with fresh usage at or above 80%, Relay requests compaction.
+Configured Claude percentages and custom Codex token thresholds take precedence.
+Failed, interrupted, pending approval and already compacted turns are skipped.
+Compaction may use quota and lose detail. The per-task switch controls Relay's
+requests. Manual compaction and the agent's native policy remain available.
+
 ## Shared project memory
 
 Codex and Claude can share one long-term memory per project: conventions,
@@ -207,9 +266,13 @@ decisions, pitfalls, and preferences that matter in future sessions. Turn it on
 for a project from **Memory** in the sidebar.
 
 - Claude Code's auto-memory is redirected into the project's memory directory.
-  Codex receives the usage rules and a bounded index (not every entry) and
-  reads entries when they are relevant. Entries are written in English and are
-  treated as reference data, not instructions.
+  Codex receives the rules and index at session start or once when shared
+  memory first becomes available to an existing session. Relay ranks metadata by
+  task title keywords and recency within about 800 tokens. Existing sessions
+  get a short notice when the index changes. Claude manages its native auto-memory separately.
+- Relay rebuilds `MEMORY.md` from Markdown entries. The index fits within 200 lines
+  and 16,000 UTF-8 bytes. Omitted entries remain available in the directory.
+  Write durable facts in English as reference material. Use checkpoints for task progress.
 - Edit or delete entries on the memory page. Each entry shows who wrote it, and
   a change log records every edit.
 - Import existing Claude Code memories for the project. The import copies them
@@ -217,6 +280,8 @@ for a project from **Memory** in the sidebar.
 - When memory grows, **Propose consolidation** asks Claude or Codex, in one
   tool-less call, to propose merging duplicates and removing outdated entries. Nothing
   changes until you apply the proposal, and removed entries are archived.
+  If an affected entry changed since generation began, Relay rejects the
+  proposal. Generate a fresh one to include those edits.
 - The memory page shows the estimated extra tokens memory costs, per task and
   as a share of task tokens.
 
@@ -263,13 +328,24 @@ before enabling it.
 
 ## Where Relay keeps data
 
+Stop the old backend before upgrading. On first open, Relay imports legacy
+tasks and events in a transaction and verifies row counts before committing.
+The original `state.json` remains unchanged. Only SQLite receives new writes.
+Stop Relay before copying the whole project data directory for backup, including
+any `-wal` and `-shm` files. Older releases only see the pre-migration snapshot.
+
+After a restart, unfinished tasks are marked interrupted and old approvals
+expire. Check the workspace and send a message to continue. History loads in
+pages of up to 1,000 events. Scroll up or choose **Load earlier messages**.
+
 Everything stays on the Mac under `~/.relay-web/` (or `$RELAY_DATA_DIR`):
 
 ```text
 auth-token               access token for the browser
 provider-settings.json   Provider keys, local model/regression, proxy, checkpoints (mode 600)
 projects/<hash>/
-  state.json             Relay's task and event cache for the project
+  tasks.sqlite           tasks, archives, session metadata and events
+  state.json             preserved legacy snapshot, when present
   memory/                shared project memory (MEMORY.md is rebuilt by Relay)
   memory-audit.jsonl     memory change log
   checkpoints/           per-task progress notes used for handoffs
