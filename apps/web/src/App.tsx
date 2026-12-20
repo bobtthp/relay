@@ -48,10 +48,40 @@ const isLunaModel = (model: string | Pick<CodexModel, 'model' | 'displayName'> |
 type DeepSeekStatus = { configured: boolean; source: 'relay' | 'environment' | null; keyHint: string | null }
 type LocalModelStatus = { agent?: 'Codex' | 'Claude'; configured: boolean; name: string | null; baseUrl: string | null; model: string | null; keyHint: string | null; contextWindow: number | null; autoCompactTokenLimit: number | null }
 type ProxyStatus = { url: string | null; systemProxy: string | null }
-type EnvironmentItem = { id?: 'codex' | 'claude'; label: string; installed: boolean; version?: string; status?: 'installing' | 'failed'; detail?: string; runtime?: 'local' | 'outdated' | 'missing'; loggedIn?: boolean; requiredVersion?: string; account?: string }
+type EnvironmentItem = { id?: 'codex' | 'claude'; label: string; installed: boolean; version?: string; status?: 'installing' | 'failed'; detail?: string; runtime?: 'local' | 'outdated' | 'missing'; managed?: boolean; pinned?: boolean; loggedIn?: boolean; requiredVersion?: string; account?: string }
 type CompletionSound = 'chime' | 'bell' | 'digital'
 const CODEX_MODEL_REFRESH_MS = 24 * 60 * 60 * 1_000
 const CHAT_HISTORY_PAGE_SIZE = 10
+
+function EnvironmentCard({ tool, zh, install }: { tool: EnvironmentItem; zh: boolean; install: (id: 'claude' | 'codex') => void }) {
+  const claude = tool.id === 'claude'
+  const outdated = tool.runtime === 'outdated'
+  const busy = tool.status === 'installing'
+  const ready = tool.installed && !outdated
+  const action = busy ? (zh ? '安装中…' : 'Installing…')
+    : !tool.installed ? (zh ? '安装 ' : 'Install ') + tool.label
+    : !claude ? (zh ? '已安装' : 'Installed')
+    : tool.managed ? (zh ? '更新 Claude Code' : 'Update Claude Code')
+    : (zh ? '安装 Relay 独立版' : 'Install for Relay')
+  return <article className="environment-card">
+    <div>
+      <span className="eyebrow">AI CODING AGENT</span>
+      <h2>{tool.label}</h2>
+      <p>{tool.installed ? tool.version ?? 'Installed' : 'Not installed'}</p>
+      {claude && <p className="environment-detail">{tool.pinned ? 'CLAUDE_BIN'
+        : tool.managed ? (zh ? '由 Relay 管理 · 手动更新' : 'Managed by Relay · Manual updates')
+        : (zh ? '独立安装，保留终端中的 Claude Code。' : 'Installs separately and keeps your terminal CLI intact.')}</p>}
+      {claude && tool.installed && <p className="environment-detail">{outdated
+        ? (zh ? '需要版本 ' : 'Requires version ') + tool.requiredVersion + '+'
+        : tool.loggedIn == null ? (zh ? '无法检查登录状态' : 'Sign-in status unavailable')
+        : tool.loggedIn ? (zh ? '已登录' : 'Signed in') + (tool.account ? ' (' + tool.account + ')' : '')
+        : (zh ? '请在 Agent 账号中复制登录命令' : 'Copy the sign-in command from Agent accounts')}</p>}
+    </div>
+    <span className={`environment-status ${tool.status ?? (ready ? 'installed' : 'missing')}`}>{busy ? 'Installing' : tool.status === 'failed' ? (ready ? 'Update failed' : 'Failed') : outdated ? 'Outdated' : ready ? 'Ready' : 'Missing'}</span>
+    {tool.status === 'failed' && <small className="environment-error">{tool.detail}</small>}
+    {!tool.pinned && <button className={ready ? 'secondary-btn' : 'primary-btn'} disabled={busy || (ready && !claude)} onClick={() => tool.id && install(tool.id)}>{action}</button>}
+  </article>
+}
 
 function formatTime(timestamp: string) {
   return new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(timestamp))
@@ -1582,20 +1612,21 @@ function App() {
     browseDirectory()
   }
 
-  const loadEnvironment = (source?: unknown) => {
-    const installingTool = source === 'codex' || source === 'claude' ? source : undefined
+  const loadEnvironment = () => {
     setEnvironmentLoading(true)
     setEnvironmentError('')
     void authenticatedFetch('/api/environment').then(async response => {
       const body = await response.json() as { tools?: EnvironmentItem[]; requirements?: EnvironmentItem[]; error?: string }
       if (!response.ok) throw new Error(body.error ?? 'Unable to inspect this Mac')
       setEnvironment({ tools: body.tools ?? [], requirements: body.requirements ?? [] })
-      const pendingTool = installingTool ? body.tools?.find(tool => tool.id === installingTool) : undefined
-      if (pendingTool && !pendingTool.installed && pendingTool.status !== 'failed') {
-        window.setTimeout(() => loadEnvironment(installingTool), 1_000)
-      }
     }).catch(error => setEnvironmentError(error instanceof Error ? error.message : 'Unable to inspect this Mac')).finally(() => setEnvironmentLoading(false))
   }
+
+  useEffect(() => {
+    if (activeView !== 'overview' || environmentLoading || environmentError || !environment?.tools.some(tool => tool.status === 'installing')) return
+    const timer = window.setTimeout(loadEnvironment, 1_000)
+    return () => window.clearTimeout(timer)
+  }, [activeView, environment, environmentLoading, environmentError])
 
   const closeDrawer = () => { if (window.innerWidth <= 650) setSidebarOpen(false) }
   const showOverview = () => { setActiveView('overview'); closeDrawer(); loadEnvironment() }
@@ -1603,8 +1634,8 @@ function App() {
     void authenticatedFetch(`/api/environment/${tool}/install`, { method: 'POST' }).then(async response => {
       const body = await response.json() as { error?: string; message?: string }
       if (!response.ok) throw new Error(body.error ?? 'Unable to start installation')
+      setEnvironment(current => current && ({ ...current, tools: current.tools.map(item => item.id === tool ? { ...item, status: 'installing' as const } : item) }))
       notify(body.message ?? 'Installation started')
-      window.setTimeout(() => loadEnvironment(tool), 1_000)
     }).catch(error => setEnvironmentError(error instanceof Error ? error.message : 'Unable to start installation'))
   }
 
@@ -1764,7 +1795,7 @@ function App() {
 
       <main className={`main-content${activeView === 'agents' ? ' agent-view' : ''} ${activeView === 'projects' ? `project-main-content${taskMaximized ? ' task-maximized' : ''}` : ''}`}>
         {loading && activeView === 'projects' ? <p className="environment-loading" role="status">{zh ? '正在加载本地任务…' : 'Loading local tasks…'}</p>
-          : activeView === 'overview' ? <section className="environment-page"><div className="content-header"><div className="breadcrumbs"><span className="muted">{text.overview}</span><ChevronRight size={14} /><strong>Local environment</strong></div><button className="secondary-btn" onClick={loadEnvironment}>Refresh</button></div><section className="project-hero"><div><span className="eyebrow">LOCAL AGENT SETUP</span><h1>Codex & Claude environment</h1><p className="path">Inspect the tools Relay uses on this Mac. Installation runs only when you choose it.</p></div></section>{environmentLoading && !environment ? <p className="environment-loading">Checking local tools…</p> : <><div className="environment-grid">{environment?.tools.map(tool => <article className="environment-card" key={tool.id}><div><span className="eyebrow">AI CODING AGENT</span><h2>{tool.label}</h2><p>{tool.installed ? tool.version ?? 'Installed' : 'Not installed'}</p>{tool.id === 'claude' && tool.installed && <p className="environment-detail">{tool.runtime === 'outdated' ? (language === 'zh' ? `版本过旧，Relay 需要 ${tool.requiredVersion} 或更新版本` : `Older than ${tool.requiredVersion}, the oldest version Relay supports`) : tool.loggedIn ? (language === 'zh' ? `已登录${tool.account ? `（${tool.account}）` : ''}` : `Signed in${tool.account ? ` (${tool.account})` : ''}`) : (language === 'zh' ? '未登录：在终端运行 claude 登录' : 'Not signed in: run claude in a terminal')}</p>}</div><span className={`environment-status ${tool.status ?? (tool.runtime === 'outdated' ? 'missing' : tool.installed ? 'installed' : 'missing')}`}>{tool.status === 'installing' ? 'Installing' : tool.status === 'failed' ? 'Failed' : tool.runtime === 'outdated' ? 'Outdated' : tool.installed ? 'Ready' : 'Missing'}</span>{tool.status === 'failed' && <small className="environment-error">{tool.detail}</small>}<button className={tool.installed && tool.runtime !== 'outdated' ? 'secondary-btn' : 'primary-btn'} disabled={tool.status === 'installing'} onClick={() => (!tool.installed || tool.runtime === 'outdated') && tool.id && installTool(tool.id)}>{tool.status === 'installing' ? 'Installing…' : tool.runtime === 'outdated' ? `Update ${tool.label}` : tool.installed ? 'Installed' : `Install ${tool.label}`}</button></article>)}</div><section className="environment-requirements"><span className="eyebrow">REQUIREMENTS</span>{environment?.requirements.map(item => <div key={item.label}><span>{item.label}</span><strong className={item.installed ? 'ok' : 'missing'}>{item.installed ? item.version ?? 'Ready' : 'Missing'}</strong></div>)}</section><p className="environment-note">After installation, sign in in a local terminal with <code>codex login</code> or <code>claude login</code>. Relay does not store your credentials.</p>{environmentError && <p className="environment-error">{environmentError}</p>}</>}</section> : activeView === 'memory' ? (localProject ? <MemoryPanel key={localProject.id} projectId={localProject.id} projectName={localProject.name} language={language} reloadKey={memoryReloadKey} notify={notify} /> : <section className="memory-page"><p className="environment-loading">{language === 'zh' ? '请先选择一个项目' : 'Choose a project first'}</p></section>) : activeView === 'images' ? <ProjectImagesPanel projectId={localProject.id} projectName={localProject.name} language={language} notify={notify} /> : <>
+          : activeView === 'overview' ? <section className="environment-page"><div className="content-header"><div className="breadcrumbs"><span className="muted">{text.overview}</span><ChevronRight size={14} /><strong>Local environment</strong></div><button className="secondary-btn" onClick={loadEnvironment}>Refresh</button></div><section className="project-hero"><div><span className="eyebrow">LOCAL AGENT SETUP</span><h1>Codex & Claude environment</h1><p className="path">Inspect the tools Relay uses on this Mac. Installation runs only when you choose it.</p></div></section>{environmentLoading && !environment ? <p className="environment-loading">Checking local tools…</p> : <><div className="environment-grid">{environment?.tools.map(tool => <EnvironmentCard key={tool.id} tool={tool} zh={language === 'zh'} install={installTool} />)}</div><section className="environment-requirements"><span className="eyebrow">REQUIREMENTS</span>{environment?.requirements.map(item => <div key={item.label}><span>{item.label}</span><strong className={item.installed ? 'ok' : 'missing'}>{item.installed ? item.version ?? 'Ready' : 'Missing'}</strong></div>)}</section><p className="environment-note">After installation, sign in in a local terminal with <code>codex login</code> or the Claude sign-in command from Agent accounts. Relay does not store your credentials.</p>{environmentError && <p className="environment-error">{environmentError}</p>}</>}</section> : activeView === 'memory' ? (localProject ? <MemoryPanel key={localProject.id} projectId={localProject.id} projectName={localProject.name} language={language} reloadKey={memoryReloadKey} notify={notify} /> : <section className="memory-page"><p className="environment-loading">{language === 'zh' ? '请先选择一个项目' : 'Choose a project first'}</p></section>) : activeView === 'images' ? <ProjectImagesPanel projectId={localProject.id} projectName={localProject.name} language={language} notify={notify} /> : <>
         <header className="content-header project-content-header">
           <div className="project-info">
             <div className="project-name">

@@ -50,7 +50,12 @@ least one agent CLI, signed in from a local terminal:
 - **Claude Code** 2.1.289 or newer: run `claude` once and sign in. Relay always
   runs your own Claude Code and blocks Claude tasks, pointing to the Overview
   page, when it is missing, too old, or signed out. The Overview page can
-  install either CLI and update an outdated Claude Code.
+  install either CLI. On macOS, **Install for Relay** keeps a separate native
+  Claude Code in `$RELAY_DATA_DIR/bin/claude` (default `~/.relay-web/bin/claude`).
+  Relay checks the official SHA-256, macOS signature and CLI version before
+  switching. Use **Update Claude Code** for updates. Relay disables background
+  updates only for its Claude processes and leaves terminal installations alone.
+  An explicit `CLAUDE_BIN` takes precedence. Copy the sign-in command from Agent accounts.
 
 Relay uses the existing CLI sessions and does not store your Codex or Claude
 credentials.

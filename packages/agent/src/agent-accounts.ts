@@ -1,3 +1,4 @@
+import { managedClaude } from './claude-install.js'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -79,6 +80,8 @@ export const agentAccountEnvironment = (account: AgentAccount): NodeJS.ProcessEn
   ...(account.agent === 'Codex' ? { CODEX_HOME: account.configDirectory } : { CLAUDE_CONFIG_DIR: account.configDirectory }),
 })
 
+const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
+
 export const agentAccountLoginCommand = (account: AgentAccount) => account.agent === 'Codex'
   ? `CODEX_HOME=${JSON.stringify(account.configDirectory)} codex login`
-  : `CLAUDE_CONFIG_DIR=${JSON.stringify(account.configDirectory)} claude`
+  : `CLAUDE_CONFIG_DIR=${shellQuote(account.configDirectory)} ${process.env.CLAUDE_BIN ? shellQuote(process.env.CLAUDE_BIN) : fs.existsSync(managedClaude()) ? 'DISABLE_AUTOUPDATER=1 ' + shellQuote(managedClaude()) : 'claude'}`

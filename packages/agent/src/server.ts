@@ -1,3 +1,4 @@
+import { installClaude, managedClaude } from './claude-install.js'
 import { codexContext, ContextMonitor, contextStatus } from './task-context.js'
 import { recoveryHistory } from './context-budget.js'
 import { finishHandoff, markHandoffSent, switchSession, taskAccountKey } from './task-session.js'
@@ -134,7 +135,7 @@ const claudeForAccount = (accountId?: string, custom = false) => {
   if (client) return client
   client = new ClaudeRunner(() => {
     if (custom && providerSettings.localModel?.agent !== 'Claude') throw new Error('Configure a Claude custom provider before starting this model')
-    return { ...agentAccountEnvironment(account), ...proxyEnvironment(providerSettings), ...claudeContextEnvironment(providerSettings), ...(custom ? localClaudeEnvironment(providerSettings) : {}) }
+    return { ...agentAccountEnvironment(account), ...proxyEnvironment(providerSettings), ...claudeContextEnvironment(providerSettings), DISABLE_AUTOUPDATER: '1', ...(custom ? localClaudeEnvironment(providerSettings) : {}) }
   })
   client.onRateLimits(rateLimits => broadcast({ type: 'claude_rate_limits', accountId: account.id, rateLimits }))
   claudeClients.set(clientKey, client)
@@ -285,9 +286,9 @@ const fileChangePreviews = new Map<string, PendingApproval['changes']>()
 const execFileAsync = promisify(execFile)
 type EnvironmentTool = 'codex' | 'claude'
 const environmentInstalls = new Map<EnvironmentTool, { status: 'installing' | 'failed'; detail?: string }>()
-const environmentTools: Record<EnvironmentTool, { command: string; packageName: string; label: string }> = {
-  codex: { command: 'codex', packageName: '@openai/codex', label: 'Codex CLI' },
-  claude: { command: 'claude', packageName: '@anthropic-ai/claude-code', label: 'Claude Code' },
+const environmentTools: Record<EnvironmentTool, { label: string }> = {
+  codex: { label: 'Codex CLI' },
+  claude: { label: 'Claude Code' },
 }
 const commandVersion = async (command: string) => {
   try {
@@ -1543,29 +1544,46 @@ app.put('/api/settings/providers', (request, response) => {
 })
 
 app.get('/api/environment', async (_request, response) => {
-  const [codexState, claudeState, nodeState, gitState] = await Promise.all([
-    commandVersion('codex'), commandVersion('claude'), commandVersion('node'), commandVersion('git'),
-  ])
-  const tool = (id: EnvironmentTool, state: { installed: boolean; version?: string }) => ({ id, label: environmentTools[id].label, ...state, ...(environmentInstalls.get(id) ?? {}) })
   for (const client of claudeClients.values()) client.invalidate()
-  const claudeReadiness = await claude.readiness().catch(() => undefined)
-  const claudeTool = { ...tool('claude', claudeState), ...(claudeReadiness ? { runtime: claudeReadiness.source, loggedIn: claudeReadiness.loggedIn, requiredVersion: claudeReadiness.requiredVersion, ...(claudeReadiness.account ? { account: claudeReadiness.account } : {}) } : {}) }
+  const pending = new Map(environmentInstalls)
+  const [codexState, runtime, nodeState, gitState] = await Promise.all([
+    commandVersion('codex'), claude.resolveRuntime(), commandVersion('node'), commandVersion('git'),
+  ])
+  const tool = (id: EnvironmentTool, state: { installed: boolean; version?: string }) => ({ id, label: environmentTools[id].label, ...state, ...(pending.get(id) ?? {}) })
+  const readiness = await claude.readiness().catch(() => undefined)
+  const claudeTool = {
+    ...tool('claude', { installed: runtime.source !== 'missing', version: runtime.localVersion }),
+    runtime: runtime.source, requiredVersion: runtime.requiredVersion,
+    managed: runtime.executable === managedClaude(), pinned: !!process.env.CLAUDE_BIN,
+    loggedIn: readiness?.loggedIn, account: readiness?.account,
+  }
   return response.json({ tools: [tool('codex', codexState), claudeTool], requirements: [{ label: 'Node.js', ...nodeState }, { label: 'Git', ...gitState }] })
 })
 
 app.post('/api/environment/:tool/install', (request, response) => {
   const toolId = request.params.tool as EnvironmentTool
   const tool = environmentTools[toolId]
-  if (!tool) return response.status(404).json({ error: 'Unknown environment tool' })
+  if (!Object.hasOwn(environmentTools, toolId)) return response.status(404).json({ error: 'Unknown environment tool' })
   if (environmentInstalls.get(toolId)?.status === 'installing') return response.status(409).json({ error: `${tool.label} installation is already running` })
+  if (toolId === 'claude' && process.env.CLAUDE_BIN) return response.status(409).json({ error: 'Update the Claude Code installation configured by CLAUDE_BIN.' })
   environmentInstalls.set(toolId, { status: 'installing' })
-  const child = spawn('npm', ['install', '--global', tool.packageName], { env: process.env, stdio: 'pipe' })
+  if (toolId === 'claude') {
+    void claude.resolveRuntime()
+      .then(runtime => installClaude(runtime.requiredVersion, runtime, proxyEnvironment(providerSettings)))
+      .then(() => {
+        for (const client of claudeClients.values()) client.invalidate()
+        environmentInstalls.delete(toolId)
+      })
+      .catch(error => environmentInstalls.set(toolId, { status: 'failed', detail: error.message }))
+    return response.status(202).json({ accepted: true, message: 'Installing a separate, verified Claude Code for Relay…' })
+  }
+  const child = spawn('npm', ['install', '--global', '@openai/codex'], { env: process.env, stdio: 'pipe' })
   let output = ''
   child.stdout.on('data', chunk => { output += String(chunk) })
   child.stderr.on('data', chunk => { output += String(chunk) })
   child.once('error', error => environmentInstalls.set(toolId, { status: 'failed', detail: error.message }))
   child.once('exit', code => {
-    if (code === 0) { environmentInstalls.delete(toolId); if (toolId === 'claude') for (const client of claudeClients.values()) client.invalidate() }
+    if (code === 0) environmentInstalls.delete(toolId)
     else environmentInstalls.set(toolId, { status: 'failed', detail: output.trim().slice(-500) || `npm exited with code ${code ?? 'unknown'}` })
   })
   return response.status(202).json({ accepted: true, message: `Installing ${tool.label}…` })

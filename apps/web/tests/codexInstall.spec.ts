@@ -1621,3 +1621,31 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(JSON.parse(output).sha256).toBe(result.sha256)
   } finally { server.kill('SIGTERM') }
 })
+
+test('Claude updates keep polling while the previous version is installed and allow retry', async ({ page }) => {
+  await mockNonEnvironmentApi(page)
+  let attempt = 0
+  let checks = 0
+  await page.route('**/api/environment/claude/install', route => {
+    attempt++
+    checks = 0
+    return route.fulfill({ status: 202, json: { accepted: true } })
+  })
+  await page.route('**/api/environment', route => {
+    const status = !attempt ? undefined : ++checks === 1 ? 'installing' : attempt === 1 ? 'failed' : undefined
+    return route.fulfill({ json: { requirements: [], tools: [{
+      id: 'claude', label: 'Claude Code', installed: true, runtime: 'local', loggedIn: true,
+      version: attempt === 2 && !status ? '2.1.348' : '2.1.347', managed: attempt === 2 && !status,
+      status, detail: status === 'failed' ? 'Signature rejected' : undefined,
+    }] } })
+  })
+  await page.goto(appUrl)
+  await page.getByRole('button', { name: 'Overview' }).click()
+  const button = page.getByRole('button', { name: 'Install for Relay' })
+  await button.click()
+  await expect(page.getByText('Signature rejected')).toBeVisible()
+  await expect(page.getByText('2.1.347')).toBeVisible()
+  await button.click()
+  await expect(page.getByText('2.1.348')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Update Claude Code' })).toBeEnabled()
+})

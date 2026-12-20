@@ -43,7 +43,11 @@ Agent CLI，并在本地终端完成登录：
 - **Codex CLI**：运行 `codex login` 登录。
 - **Claude Code** 2.1.289 或更新版本：运行一次 `claude` 并登录。Relay 始终使用
   本机安装的 Claude Code；未安装、版本过旧或未登录时，Claude 任务会被拦下，并
-  提示前往概览页处理。概览页可以安装这两个 CLI，也可以更新过旧的 Claude Code。
+  提示前往概览页处理。在 macOS 上，概览页的「安装 Relay 独立版」会将 Claude Code
+  安装到 `$RELAY_DATA_DIR/bin/claude`，默认路径为 `~/.relay-web/bin/claude`。
+  Relay 会先核对官方 SHA-256、macOS 签名和版本，全部通过后才切换。
+  Relay 仅为自己启动的 Claude 进程关闭自动更新，请在概览页手动更新。
+  终端原有安装保持不变，显式指定的 `CLAUDE_BIN` 优先。可在 Agent 账号中复制登录命令。
 
 Relay 使用现有的 CLI 登录状态，不会保存 Codex 或 Claude 的凭据。
 

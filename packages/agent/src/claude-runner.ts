@@ -1,3 +1,4 @@
+import { managedClaude, compareVersions } from './claude-install.js'
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -62,33 +63,26 @@ export class ClaudeUnavailableError extends Error {
   constructor(readonly code: 'claude_not_installed' | 'claude_outdated' | 'claude_login_required', message: string) { super(message) }
 }
 
-const compareVersions = (left: string, right: string) => {
-  const a = left.split('.').map(Number)
-  const b = right.split('.').map(Number)
-  for (let index = 0; index < Math.max(a.length, b.length); index++) {
-    const difference = (a[index] ?? 0) - (b[index] ?? 0)
-    if (difference) return Math.sign(difference)
-  }
-  return 0
-}
-
 // LaunchAgent and Homebrew services start with a minimal PATH, so also look
 // where Claude Code's installers put the binary.
 const candidateExecutables = () => {
   const fromPath = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean).map(directory => path.join(directory, 'claude'))
   const home = os.homedir()
-  return [...new Set([...fromPath, path.join(home, '.local/bin/claude'), path.join(home, '.claude/local/claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude'])]
+  return [...new Set([managedClaude(), ...fromPath, path.join(home, '.local/bin/claude'), path.join(home, '.claude/local/claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude'])]
 }
 
 async function resolveRuntime(): Promise<ClaudeRuntime> {
   const candidates = process.env.CLAUDE_BIN ? [process.env.CLAUDE_BIN] : candidateExecutables()
-  // Several installs can coexist (npm, native installer); prefer the newest.
+  // Prefer a compatible Relay installation. Keep PATH and native installs as fallbacks.
   let newest: { executable: string; version: string } | undefined
   for (const executable of candidates) {
     try { fs.accessSync(executable, fs.constants.X_OK) } catch { continue }
     try {
-      const { stdout } = await execFileAsync(executable, ['--version'], { timeout: 10_000 })
+      const { stdout } = await execFileAsync(executable, ['--version'], { timeout: 10_000, env: { ...process.env, DISABLE_AUTOUPDATER: '1' } })
       const version = stdout.match(/\d+\.\d+\.\d+/)?.[0]
+      if (version && executable === managedClaude() && compareVersions(version, requiredVersion) >= 0) {
+        return { source: 'local', executable, localVersion: version, requiredVersion }
+      }
       if (version && (!newest || compareVersions(version, newest.version) > 0)) newest = { executable, version }
     } catch { continue }
   }
@@ -269,9 +263,14 @@ export class ClaudeRunner {
   /** Forget the detected runtime, e.g. after Claude Code was installed or signed in. */
   invalidate() { this.runtime = undefined; this.readinessCache = undefined; this.modelCache = undefined }
 
-  private resolveRuntime() {
-    this.runtime ??= resolveRuntime()
-    return this.runtime
+  async resolveRuntime() {
+    const cached = this.runtime
+    if (cached) {
+      const runtime = await cached
+      if (runtime.executable && fs.existsSync(runtime.executable)) return runtime
+      if (this.runtime === cached) this.invalidate()
+    }
+    return this.runtime ??= resolveRuntime()
   }
 
   private async executableOptions() {
