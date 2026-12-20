@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Bot, ChevronDown, KeyRound, Server, BookOpen } from 'lucide-react'
+import { AccountCache } from './AccountCache'
 import { AgentAccountsPanel } from './AgentAccountsPanel'
 import type { AgentAccount } from './services/apiAgentService'
 import { listSkills, type Skill } from './services/apiAgentService'
@@ -65,6 +66,7 @@ export function AgentSettingsPage({
     <div className="agent-settings-grid">
       <div className="agent-settings-card agent-settings-accounts"><div className="agent-settings-card-heading"><Bot size={17} /><div><h2>{zh ? '账号' : 'Accounts'}</h2><p>{zh ? '在项目间共用的 Codex 和 Claude 账号' : 'Codex and Claude accounts shared across projects'}</p></div></div>
         <AgentAccountsPanel embedded accounts={accounts} language={language} onClose={() => {}} onChanged={onAccountsChanged} onUse={onUseAccount} />
+        <AccountCache zh={zh} />
         <section className="agent-settings-subsection">
           <h3>{zh ? '交接检查点' : 'Handoff checkpoints'}</h3>
           <p className="auto-approval-help">{zh ? '适用于所有 Agent。' : 'Applies to all agents.'}</p>

@@ -25,6 +25,7 @@ import { claudeContextEnvironment, validCompactPercent, localClaudeEnvironment, 
 import { deleteProjectImage, listProjectImages, projectImagePath, saveProjectImage } from './project-images.js'
 import { compareProjectInstructions, matchCodexProjectInstruction, projectInstructionPath, readProjectInstructionContent, readProjectInstructionSnapshot } from './project-instructions.js'
 import { createProjectImageShare, deleteProjectImageShare, projectIdForImageShare, projectImageShare } from './project-image-shares.js'
+import { accountCacheRouter } from './account-cache.js'
 import { agentAccount, agentAccountEnvironment, agentAccountLoginCommand, createAgentAccount, deleteAgentAccount, listAgentAccounts } from './agent-accounts.js'
 import { discoverRegressionSteps, isGitCommitCommand, parseRegressionVerdict, projectSnapshot, regressionReviewPrompt, runRegressionStep, type RegressionStepResult } from './local-regression.js'
 
@@ -1356,6 +1357,8 @@ app.use((request, response, next) => authorized(request.headers) ? next() : resp
 app.use(express.json({ limit: '64kb' }))
 
 const publicAgentAccount = (account: NonNullable<ReturnType<typeof agentAccount>>) => ({ ...account, loginCommand: agentAccountLoginCommand(account) })
+
+app.use('/api/settings/account-cache', accountCacheRouter())
 
 app.get('/api/agent-accounts', (_request, response) => response.json({ items: listAgentAccounts().map(publicAgentAccount) }))
 
